@@ -1,0 +1,994 @@
+"""隐私识别规则集：中国大陆个人信息 + 企业信息基线。
+
+设计原则
+--------
+1. **召回优先**：宁可多脱，不可漏脱；但对“身份证 / 统一社会信用代码 / 银行卡”
+   这类有校验位的编号，必须通过校验才命中，避免把订单号、物料号误当隐私。
+2. **单遍线性扫描**：所有规则都是 C 层正则 ``finditer``，先收集候选区间，
+   再由引擎做“优先级 + 长度”区间调度，避免多轮替换。
+3. **可扩展**：``load_extra_rules()`` 支持外部 JSON 增加自定义规则。
+
+每条规则返回 ``(start, end, type)`` 三元组，type 是 ``TYPES`` 中的键。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from functools import lru_cache
+from typing import Callable, List, Optional, Sequence, Tuple
+
+from .places import find_places
+
+Span = Tuple[int, int, str]
+
+# ---------------------------------------------------------------------------
+# 类型与优先级
+# ---------------------------------------------------------------------------
+
+CJK = "\u3400-\u4dbf\u4e00-\u9fff"
+_CJK_CHAR_RE = re.compile(f"[{CJK}]")
+
+TYPES: dict[str, str] = {
+    "NAME": "姓名",
+    "IDCARD": "身份证号",
+    "USCC": "统一社会信用代码",
+    "TAXNO": "纳税人识别号(老15位)",
+    "BANKCARD": "银行卡号",
+    "PHONE": "手机号",
+    "TEL": "固定电话",
+    "EMAIL": "电子邮箱",
+    "ADDRESS": "地址",
+    "ORG": "单位/企业名称",
+    "BANKNAME": "开户行",
+    "PLATE": "车牌号",
+    "PASSPORT": "护照号",
+    "SOCIAL": "微信号/QQ",
+    "IP": "IP地址",
+    "SECRET": "密码/密钥/令牌",
+    "TAXORG": "税务机关/税务所",
+    "TAXCODE": "税务机关代码",
+    "PROPERTY": "产权证号",
+    "LICENSE": "许可证号/营业执照号",
+    "INVOICECODE": "发票代码",
+    "INVOICENO": "发票号码",
+    "PROJCODE": "投资项目代码/项目编码",
+    "PROJECT": "项目名称",
+    "DOCNO": "公文文号",
+    "PLACE": "地名/行政区划",
+}
+
+# 数字越大越优先；重叠时保留高优先级，避免“银行卡号吃掉了身份证号”。
+PRIORITY: dict[str, int] = {
+    "SECRET": 100,
+    "IDCARD": 95,
+    "USCC": 90,
+    "BANKCARD": 85,
+    "PASSPORT": 80,
+    "EMAIL": 75,
+    "PHONE": 70,
+    "TEL": 68,
+    "PLATE": 66,
+    "BANKNAME": 60,
+    "SOCIAL": 58,
+    "ADDRESS": 55,
+    "ORG": 50,
+    "NAME": 45,
+    "IP": 30,
+    "TAXNO": 92,
+    # 证照/发票类：格式不固定，靠标签定位，优先级放在数字类之前避免被抢
+    "INVOICECODE": 89,
+    "INVOICENO": 89,
+    "TAXCODE": 87,
+    "PROPERTY": 86,
+    "LICENSE": 85,
+    "TAXORG": 84,
+    "PROJCODE": 83,
+    "PROJECT": 82,
+    "DOCNO": 88,
+    "PLACE": 42,
+}
+
+
+def priority_of(t: str) -> int:
+    return PRIORITY.get(t, 40)
+
+
+# 已生成的占位符，二次扫描时必须跳过，保证幂等
+TOKEN_LIKE = re.compile(r"\[\[\s*[A-Z][A-Z0-9]{0,15}\s*_\s*\d+\s*\]\]")
+
+
+def is_token(s: str) -> bool:
+    return TOKEN_LIKE.fullmatch(s) is not None
+
+
+# ---------------------------------------------------------------------------
+# 校验位算法
+# ---------------------------------------------------------------------------
+
+_ID_WEIGHTS = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
+_ID_CHECK = "10X98765432"
+_PROVINCE = set(range(11, 16)) | {21, 22, 23} | set(range(31, 38)) | set(range(41, 47)) | {
+    50, 51, 52, 53, 54
+} | set(range(61, 66)) | {71, 81, 82}
+
+
+def _valid_date(y: int, m: int, d: int) -> bool:
+    if not (1900 <= y <= 2100):
+        return False
+    if not (1 <= m <= 12):
+        return False
+    days = (31, 29 if (y % 4 == 0 and y % 100 != 0 or y % 400 == 0) else 28,
+            31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+    return 1 <= d <= days[m - 1]
+
+
+@lru_cache(maxsize=8192)
+def id_card_valid(s: str) -> bool:
+    """GB 11643 十八位身份证校验。"""
+    s = s.strip().upper()
+    if len(s) != 18 or not s[:17].isdigit():
+        return False
+    if int(s[:2]) not in _PROVINCE:
+        return False
+    if not _valid_date(int(s[6:10]), int(s[10:12]), int(s[12:14])):
+        return False
+    total = sum(int(c) * w for c, w in zip(s[:17], _ID_WEIGHTS))
+    return _ID_CHECK[total % 11] == s[17]
+
+
+@lru_cache(maxsize=8192)
+def id_card_struct_ok(s: str) -> bool:
+    """只校验结构（省份 + 生日），不校验位 —— 用于“写错一位但仍像身份证”的情况。"""
+    s = s.strip().upper()
+    if len(s) != 18 or not s[:17].isdigit():
+        return False
+    if int(s[:2]) not in _PROVINCE:
+        return False
+    return _valid_date(int(s[6:10]), int(s[10:12]), int(s[12:14]))
+
+
+@lru_cache(maxsize=8192)
+def uscc_struct_ok(s: str) -> bool:
+    """只校验结构（登记部门 + 行政区划 + 字符集），不校验位。
+
+    现实数据里常见校验位写错、或标注“与实际不符”的信用代码，
+    但 91+330683+组织机构代码 这种形状本身就是强标识，仍应脱敏。
+    """
+    s = s.strip().upper()
+    if len(s) != 18:
+        return False
+    if s[0] not in "159Y":
+        return False
+    if not s[1].isdigit() or not s[2:8].isdigit():
+        return False
+    return all(c in _USCC_CHARS for c in s)
+
+
+@lru_cache(maxsize=8192)
+def id15_valid(s: str) -> bool:
+    """老式十五位身份证：无校验位，只做省份 + 生日合法性判断。"""
+    if len(s) != 15 or not s.isdigit():
+        return False
+    if int(s[:2]) not in _PROVINCE:
+        return False
+    yy, mm, dd = int(s[6:8]), int(s[8:10]), int(s[10:12])
+    year = 1900 + yy if yy > 30 else 2000 + yy
+    return _valid_date(year, mm, dd)
+
+
+_USCC_CHARS = "0123456789ABCDEFGHJKLMNPQRTUWXY"
+_USCC_WEIGHTS = (1, 3, 9, 27, 19, 26, 16, 17, 20, 29, 25, 13, 8, 24, 10, 30, 28)
+
+
+@lru_cache(maxsize=8192)
+def uscc_valid(s: str) -> bool:
+    """GB 32100 统一社会信用代码校验。"""
+    s = s.strip().upper()
+    if len(s) != 18 or any(c not in _USCC_CHARS for c in s):
+        return False
+    total = sum(_USCC_CHARS.index(c) * w for c, w in zip(s[:17], _USCC_WEIGHTS))
+    check = 31 - total % 31
+    if check == 31:
+        check = 0
+    return _USCC_CHARS[check] == s[17]
+
+
+@lru_cache(maxsize=8192)
+def luhn_ok(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = ord(ch) - 48
+        if i % 2 == 1:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return total % 10 == 0
+
+
+# ---------------------------------------------------------------------------
+# 基础正则
+# ---------------------------------------------------------------------------
+
+# 长串字母数字：身份证 / 统一社会信用代码 / 银行卡 / 老税号统一在这里分流，
+# 一次扫描完成，比每种编号各扫一遍快一个数量级。
+_IDENT_RE = re.compile(r"(?<![0-9A-Za-z])([0-9A-Za-z]{15,20})(?![0-9A-Za-z])")
+
+_PHONE_RE = re.compile(
+    r"(?<![\dA-Za-z])(?:\+?86[ \-]?)?1[3-9]\d[ \-]?\d{4}[ \-]?\d{4}(?!\d)"
+)
+_TEL_RE = re.compile(r"(?<![\dA-Za-z])0\d{2,3}[ \-－]?\d{7,8}(?:[ \-转]\d{1,5})?(?!\d)")
+_EMAIL_RE = re.compile(r"(?<![\w.%+\-])[\w.%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}(?![\w\-])")
+_IP_RE = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+_PLATE_RE = re.compile(
+    r"(?<![A-Za-z0-9])([京津冀晋蒙辽吉黑沪苏浙皖闽赣鲁豫鄂湘粤桂琼渝川贵云藏陕甘青宁新]"
+    r"[A-HJ-NP-Z][A-HJ-NP-Z0-9]{4,5}[A-HJ-NP-Z0-9挂学警港澳])(?![A-Za-z0-9])"
+)
+_PASSPORT_RE = re.compile(r"(?<![A-Za-z0-9])([EG]\d{8}|E[A-HJ-NP-Z]\d{7})(?![A-Za-z0-9])")
+_SOCIAL_RE = re.compile(
+    r"(?:微信|weixin|wechat|WeChat|QQ|qq|钉钉)\s*(?:号|ID|id)?\s*[:：]\s*"
+    r"([A-Za-z][A-Za-z0-9_\-]{4,19}|\d{5,12})"
+)
+
+# 密钥类：先用子串预筛，命中才跑正则（绝大多数文档不含这些词）
+_SECRET_KEYS = (
+    "password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "api-key",
+    "access_key", "access-key", "private_key", "client_secret", "app_secret",
+)
+_SECRET_KW_RE = re.compile(
+    r"(?i)\b(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|"
+    r"private[_-]?key|client[_-]?secret|app[_-]?secret)\b\s*[:=]\s*"
+    r"[\"']?([^\s\"'，,;；]{4,200})"
+)
+_SECRET_FMT_RE = re.compile(
+    r"\b(sk-[A-Za-z0-9_\-]{16,}"
+    r"|AKIA[0-9A-Z]{16}"
+    r"|ghp_[A-Za-z0-9]{20,}"
+    r"|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})"
+)
+_SECRET_PEM_RE = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S
+)
+_SECRET_FMT_HINTS = ("sk-", "AKIA", "ghp_", "eyJ")
+
+
+# ---------------------------------------------------------------------------
+# 单条规则
+# ---------------------------------------------------------------------------
+
+
+_BANKCARD_GROUPED_RE = re.compile(r"(?<![\dA-Za-z])(\d{4}(?:[ \-]\d{4}){3}(?:[ \-]\d{1,3})?)(?![\dA-Za-z])")
+
+
+def find_identifiers(text: str) -> List[Span]:
+    """一次扫描，按长度与校验位分流身份证 / 统一社会信用代码 / 银行卡。"""
+    out: List[Span] = []
+    for m in _IDENT_RE.finditer(text):
+        s = m.group(1)
+        n = len(s)
+        st, en = m.span(1)
+        if n == 18:
+            if id_card_valid(s):
+                out.append((st, en, "IDCARD"))
+                continue
+            if uscc_valid(s):
+                out.append((st, en, "USCC"))
+                continue
+            if s.isdigit() and id_card_struct_ok(s):
+                out.append((st, en, "IDCARD"))
+                continue
+            if uscc_struct_ok(s):
+                out.append((st, en, "USCC"))
+                continue
+        if n == 15 and s.isdigit():
+            if id15_valid(s):
+                out.append((st, en, "IDCARD"))
+            continue
+        if n >= 16 and s.isdigit() and luhn_ok(s):
+            out.append((st, en, "BANKCARD"))
+    for m in _BANKCARD_GROUPED_RE.finditer(text):
+        raw_card = m.group(1)
+        digits = re.sub(r"[ \-]", "", raw_card)
+        if 16 <= len(digits) <= 19 and digits.isdigit() and luhn_ok(digits):
+            out.append((m.start(1), m.end(1), "BANKCARD"))
+    return out
+
+
+def find_phones(text: str) -> List[Span]:
+    return [(m.start(), m.end(), "PHONE") for m in _PHONE_RE.finditer(text)]
+
+
+def find_tels(text: str) -> List[Span]:
+    return [(m.start(), m.end(), "TEL") for m in _TEL_RE.finditer(text)]
+
+
+def find_emails(text: str) -> List[Span]:
+    return [(m.start(), m.end(), "EMAIL") for m in _EMAIL_RE.finditer(text)]
+
+
+def find_ips(text: str) -> List[Span]:
+    out: List[Span] = []
+    for m in _IP_RE.finditer(text):
+        parts = m.group(0).split(".")
+        if all(0 <= int(p) <= 255 for p in parts):
+            out.append((m.start(), m.end(), "IP"))
+    return out
+
+
+def find_plates(text: str) -> List[Span]:
+    return [(m.start(1), m.end(1), "PLATE") for m in _PLATE_RE.finditer(text)]
+
+
+def find_passports(text: str) -> List[Span]:
+    out: List[Span] = []
+    for m in _PASSPORT_RE.finditer(text):
+        # 只有明显像护照（E/G + 8 位）或带上下文的才命中，避免误伤编号
+        out.append((m.start(1), m.end(1), "PASSPORT"))
+    return out
+
+
+def find_social(text: str) -> List[Span]:
+    return [(m.start(1), m.end(1), "SOCIAL") for m in _SOCIAL_RE.finditer(text)]
+
+
+_SECRET_URI_RE = re.compile(r"://[^/\s:@]{1,64}:([^/\s@]{3,128})@")
+
+
+def find_secrets(text: str) -> List[Span]:
+    out: List[Span] = []
+    lower = text.lower()
+    if any(k in lower for k in _SECRET_KEYS):
+        for m in _SECRET_KW_RE.finditer(text):
+            out.append((m.start(1), m.end(1), "SECRET"))
+    if any(h in text for h in _SECRET_FMT_HINTS):
+        for m in _SECRET_FMT_RE.finditer(text):
+            out.append((m.start(1), m.end(1), "SECRET"))
+    if "PRIVATE KEY" in text:
+        for m in _SECRET_PEM_RE.finditer(text):
+            out.append((m.start(), m.end(), "SECRET"))
+    if "://" in text and "@" in text:
+        for m in _SECRET_URI_RE.finditer(text):
+            out.append((m.start(1), m.end(1), "SECRET"))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 姓名
+# ---------------------------------------------------------------------------
+
+# 常见单姓（覆盖率 ~99% 的国内姓氏人口）+ 常见复姓
+SURNAMES = frozenset(
+    "王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤常温康施文牛樊葛邢安齐易乔伍庞颜倪庄聂章鲁岳翟殷詹申欧耿关兰焦俞左柳甘祝包宁尚符舒阮柯纪梅童凌毕单季裴霍涂成苗谷盛曲翁冉骆蓝路游辛靳管柴蒙鲍华喻祁蒲房滕屈饶解牟艾尤阳时穆农司卓古吉缪简车项连芦麦褚娄窦戚岑景党宫费卜冷晏席卫米柏宗瞿桂全佟应臧闵苟邬边卞姬师和仇栾隋商刁沙荣巫寇桑郎甄丛仲虞敖巩明佘池查麻苑迟邝"
+)
+COMPOUND_SURNAMES = frozenset(
+    "欧阳 司马 司空 司徒 上官 诸葛 东方 独孤 南宫 慕容 皇甫 尉迟 长孙 宇文 申屠 夏侯 公孙 公羊 令狐 钟离 澹台 太史 端木 万俟 闻人 赫连 拓跋 轩辕 呼延 羊舌 微生 梁丘 左丘 东门 西门 南门 北宫 东郭 百里 濮阳 淳于 单于 仲孙 鲜于 闾丘 宗政 段干 乐正 漆雕 谷梁 第五".split()
+)
+
+# 姓名里不应出现的字（多为虚词、机构词、时间词）
+_NAME_STOP_CHARS = set("的是在和与及对为等并或把被从由向于以就都也还又而但却则如若因所其之了着过们么呢吧啊呀嘛本该公司单位部委办局处科室厅中心院校厂店行号楼层栋室路街镇乡村省市区县年月日时分秒第各每某个位员工作权利义务")
+_NAME_TRAILING_WORDS = (
+    "先生", "女士", "小姐", "同志", "老师", "医生", "经理", "主任", "总监", "总",
+    "工", "同学", "教授", "律师",
+)
+# 人名出现时左边的“标签词”
+NAME_LABELS = (
+    "姓名", "名字", "客户名", "联系人", "负责人", "法定代表人", "法人代表", "法人",
+    "委托代理人", "代理人", "经办人", "审核人", "批准人", "签发人", "签署人", "签字人",
+    "收款人", "付款人", "开户人", "持卡人", "户名", "户主", "申请人", "提交人",
+    "制表人", "复核人", "会计", "出纳", "员工", "职工", "股东", "董事", "监事",
+    "经理", "主任", "老师", "医生", "患者", "业主", "房东", "租客",
+    "经办", "签收人", "验收人", "授权代表", "代表人", "编制人", "编制", "拟稿人",
+    "委托人", "受托人", "担保人", "收货人", "采购人", "对接人", "紧急联系人",
+    "配偶", "家属", "业务员", "销售员", "客服", "甲方代表", "乙方代表", "项目经理",
+    "客户", "用户", "对方", "收件人", "寄件人", "签收人", "办税员", "办税人",
+    "税务代理人", "扣缴义务人", "财务负责人", "纳税经办人",
+)
+_NAME_LABEL_RE = re.compile(
+    r"(?:" + "|".join(sorted(NAME_LABELS, key=len, reverse=True)) + r")\s*(?:[:：]\s*|为|是|系)?"
+)
+# “由王建国负责”这类叙述句式
+_NAME_AGENT_RE = re.compile(
+    rf"(?:由|经|向|与|和|及)\s*([{CJK}]{{2,4}})(?=负责|经办|签署|代表|办理|审核|确认|对接|验收|签字)"
+)
+# “赵武，13852621530” / “赵武 13852621530” / “赵武（13852621530）” 这类姓名紧邻手机号/身份证/邮箱的写法
+_NAME_BEFORE_CONTACT_RE = re.compile(
+    rf"(?:^|[\r\n，,；;、\s：:（(])([{CJK}]{{2,4}})(?=\s*[,，、:：;；\s（(]\s*(?:(?:\+?86[\s\-]?)?1[3-9]\d{{9}}|\d{{17}}[\dXx]|[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{{2,}}))"
+)
+_NAME_CONTACT_EXCLUDES = set(NAME_LABELS) | {
+    "手机", "电话", "联系", "邮箱", "固话", "座机", "传真", "微信", "账号",
+    "号码", "客服", "经理", "先生", "女士", "小姐", "同志", "手机号码", "联系电话",
+    "身份证", "身份证号", "证件号", "电子邮箱", "银行卡", "银行账号",
+}
+_MINORITY_NAME_RE = re.compile(rf"^[{CJK}]{{2,8}}(?:[·•・][{CJK}]{{1,8}})+$")
+_NAME_VALUE_RE = re.compile(rf"([{CJK}]{{2,8}}(?:[·•・][{CJK}]{{1,8}})+|[{CJK}]{{2,4}})")
+_NAME_SUFFIX_RE = re.compile(rf"([{CJK}]{{2,4}})(?=先生|女士|小姐|同志)")
+
+
+def _clean_name(raw: str) -> Optional[str]:
+    """把“张伟先生”“张伟是负责人”之类裁剪成规范姓名（兼容复姓与少数民族间隔号姓名）。"""
+    if not raw:
+        return None
+    name = raw
+    if _MINORITY_NAME_RE.match(name):
+        return name
+    for w in _NAME_TRAILING_WORDS:
+        if name.endswith(w) and len(name) > len(w):
+            name = name[: -len(w)]
+            break
+    # 复姓（如司马/公孙/第五）首两字跳过停用字截断，避免“司”“公”“第”被误截
+    is_compound = len(name) >= 3 and name[:2] in COMPOUND_SURNAMES
+    scan_start = 2 if is_compound else 0
+    cut = len(name)
+    for i in range(scan_start, len(name)):
+        if name[i] in _NAME_STOP_CHARS:
+            cut = i
+            break
+    name = name[:cut]
+    if len(name) < 2 or len(name) > 4:
+        return None
+    if name in ("先生", "女士", "小姐", "同志"):
+        return None
+    if len(name) >= 3 and name[:2] in COMPOUND_SURNAMES:
+        return name
+    if name[0] in SURNAMES:
+        return name if len(name) >= 2 else None
+    return None
+
+
+def looks_like_name(s: str) -> bool:
+    """整串是否像一个中文姓名（用于文档属性等无上下文场景）。"""
+    return _clean_name(s.strip()) == s.strip()
+
+
+def find_names(text: str) -> List[Span]:
+    out: List[Span] = []
+    for m in _NAME_LABEL_RE.finditer(text):
+        start = m.end()
+        vm = _NAME_VALUE_RE.match(text, start)
+        if not vm:
+            continue
+        name = _clean_name(vm.group(1))
+        if name and text[start:start + len(name)] == name:
+            out.append((start, start + len(name), "NAME"))
+    for m in _NAME_SUFFIX_RE.finditer(text):
+        name = _clean_name(m.group(1))
+        if name and text[m.start(1):m.start(1) + len(name)] == name:
+            out.append((m.start(1), m.start(1) + len(name), "NAME"))
+    for m in _NAME_AGENT_RE.finditer(text):
+        name = _clean_name(m.group(1))
+        if name:
+            out.append((m.start(1), m.start(1) + len(name), "NAME"))
+    for m in _NAME_BEFORE_CONTACT_RE.finditer(text):
+        raw_cand = m.group(1)
+        if raw_cand in _NAME_CONTACT_EXCLUDES:
+            continue
+        name = _clean_name(raw_cand)
+        if name and name == raw_cand and name not in _NAME_CONTACT_EXCLUDES:
+            out.append((m.start(1), m.end(1), "NAME"))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 机构 / 企业名称
+# ---------------------------------------------------------------------------
+
+_ORG_STRONG_SUFFIX = (
+    "有限责任公司", "股份有限公司", "有限公司", "集团", "分公司", "子公司",
+    "事务所", "研究院", "设计院", "合作社", "工作室", "基金会", "协会",
+    "银行", "支行", "分行", "信用社",
+    # 政府机关 / 事业单位
+    "人民政府", "政府", "街道办事处", "办事处", "管委会", "村委会", "居委会",
+    "委员会", "法院", "检察院", "派出所", "公安局", "财政局", "教育局",
+    "管理局", "监督局", "分局", "总局",
+)
+_ORG_WEAK_SUFFIX = ("公司", "中心", "医院", "学校", "大学", "学院", "工厂", "厂",
+                    "商行", "商店", "门市部", "农场", "酒店", "宾馆", "超市", "药房", "诊所", "物业")
+_ORG_SUFFIX_RE = re.compile(
+    "(?:" + "|".join(sorted(_ORG_STRONG_SUFFIX + _ORG_WEAK_SUFFIX, key=len, reverse=True)) + ")"
+)
+_ORG_CHAR = re.compile(rf"[{CJK}A-Za-z0-9·（）()]")
+_ORG_LEAD_STOP = set("的本该贵我你他她它们此各某全分总母子弟并和与及或等对为是在由从于将把被向给按据经已未不没无非很更最又再才就都也还而但却则如若因所其之了着过么呢吧啊呀嘛")
+_ORG_MID_STOP = set("的了着过们么这那其每各某")
+
+ORG_LABELS = (
+    "公司名称", "单位名称", "企业名称", "客户名称", "供应商名称", "纳税人名称",
+    "购买方名称", "销售方名称", "开户名称", "账户名称", "单位", "公司", "企业",
+    "客户", "供应商", "服务商", "承运人", "抬头",
+)
+_ORG_LABEL_RE = re.compile(
+    r"(?:" + "|".join(sorted(ORG_LABELS, key=len, reverse=True)) + r")\s*[:：]\s*"
+)
+_ORG_VALUE_RE = re.compile(rf"[{CJK}A-Za-z0-9·（）()]{{2,30}}")
+_ORG_TAIL_OK = set("公司集团厂店行中心院校院所部会站场室队社")
+
+
+_ORG_LEAD_WORDS = re.compile(r"(?:名称为|更正为|变更为|更名为|称为|作为|定为|改为)")
+
+
+def _trim_org(pre: str) -> Optional[str]:
+    i = 0
+    while i < len(pre) and (pre[i] in _ORG_LEAD_STOP or pre[i].isdigit() or pre[i] in "、，,.。;；:：()（）"):
+        i += 1
+    pre = pre[i:]
+    # 叙述句里的“名称为/更正为”不属于机构名
+    hits = list(_ORG_LEAD_WORDS.finditer(pre))
+    if hits:
+        pre = pre[hits[-1].end():]
+    for j, ch in enumerate(pre):
+        if ch in _ORG_MID_STOP:
+            pre = pre[j + 1:]
+            break
+    pre = pre.strip("、，,.。;；:：()（）")
+    if not (2 <= len(pre) <= 22):
+        return None
+    return pre
+
+
+_ORG_HINTS = (
+    "公司", "集团", "厂", "中心", "事务所", "研究院", "设计院", "医院", "学校", "大学",
+    "学院", "银行", "支行", "分行", "合作社", "工作室", "协会", "基金会", "酒店", "宾馆",
+    "超市", "药房", "诊所", "物业", "局", "院", "校", "所", "社", "部", "委", "办",
+    "会", "站", "店", "场", "馆", "园", "行", "政府", "办事处", "村委会", "居委会",
+)
+
+
+def _looks_like_org(value: str) -> bool:
+    """“单位：人民币元(列至角分)”这种不是机构名，需要排除。"""
+    v = value.strip()
+    if len(v) < 3:
+        return False
+    return any(h in v for h in _ORG_HINTS)
+
+
+def _merge_overlapping(spans: List[Span]) -> List[Span]:
+    """把相互重叠/相接的同类区间合并，避免“浙江嵊州农村商业银行|股份有限公司”被切成两段。"""
+    if not spans:
+        return spans
+    spans = sorted(spans)
+    merged: List[List] = [[spans[0][0], spans[0][1], spans[0][2]]]
+    for s, e, t in spans[1:]:
+        if s <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e, t])
+    return [(a, b, t) for a, b, t in merged]
+
+
+def find_orgs(text: str) -> List[Span]:
+    out: List[Span] = []
+    # 1) 后缀扫描：命中后缀后向前回溯机构名主体（纯字符判断，避免逐字符跑正则）
+    for m in _ORG_SUFFIX_RE.finditer(text):
+        s, e = m.span()
+        i = s
+        while i > 0 and s - i < 22:
+            ch = text[i - 1]
+            if not (ch.isalnum() or ch in "·（）()"):
+                break
+            i -= 1
+        pre = _trim_org(text[i:s])
+        if not pre:
+            continue
+        start = s - len(pre)
+        suffix = m.group(0)
+        # 弱后缀容易误伤普通词，要求名称主体至少 3 个字，或前面有明确标签
+        if suffix in _ORG_WEAK_SUFFIX and len(pre) < 3 and not _ORG_LABEL_RE.search(text[max(0, start - 8):start]):
+            continue
+        out.append((start, e, "ORG"))
+    # 2) 标签捕获：“纳税人名称：xxx”
+    for m in _ORG_LABEL_RE.finditer(text):
+        vm = _ORG_VALUE_RE.match(text, m.end())
+        if not vm:
+            continue
+        val = vm.group(0)
+        # 去掉值末尾的“的/为”等
+        val = re.split(r"(?:的|为|是|，|,|。|;|；)", val)[0]
+        if 2 <= len(val) <= 30 and _looks_like_org(val):
+            out.append((m.end(), m.end() + len(val), "ORG"))
+    return _merge_overlapping(out)
+
+
+# ---------------------------------------------------------------------------
+# 地址
+# ---------------------------------------------------------------------------
+
+ADDR_LABELS = (
+    "地址", "住址", "所在地", "注册地址", "经营地址", "办公地址", "通信地址",
+    "收货地址", "开户地址", "注册地", "经营场所", "住所", "营业地址", "联系地址",
+)
+_ADDR_LABEL_RE = re.compile(
+    r"(?:" + "|".join(sorted(ADDR_LABELS, key=len, reverse=True)) + r")\s*(?:[:：]\s*|\s+)"
+)
+_ADDR_ANCHOR_RE = re.compile(
+    rf"(?:[{CJK}]{{1,8}}(?:小区|花园|大厦|广场|公寓|园区|写字楼|商城|市场|天地)"
+    rf"|[{CJK}]{{1,10}}(?:大道|大街|街道|路|街|巷|胡同|弄)"
+    rf"|[{CJK}]{{1,6}}(?:镇|乡|村))"
+)
+_ADDR_LEFT_STOP = set("址于在住往到由自从向的是：:，,。；;、\n\r\t 的")
+_ADDR_TAIL_RE = re.compile(
+    rf"(?:\d{{1,6}}(?:号楼|号院|号|栋|幢|单元|室|楼|层|座|户|铺|院)"
+    rf"|[{CJK}]{{1,4}}(?:号楼|号院|单元|室|栋)){{0,4}}"
+)
+_ADDR_RIGHT_OK = re.compile(rf"[{CJK}0-9A-Za-z\-－]")
+
+
+
+def find_addresses(text: str) -> List[Span]:
+    out: List[Span] = []
+    n = len(text)
+
+    # 1) 标签捕获：最可靠
+    for m in _ADDR_LABEL_RE.finditer(text):
+        start = m.end()
+        end = min(n, start + 90)
+        nl = text.find("\n", start, end)
+        if nl != -1:
+            end = nl
+        seg = text[start:end]
+        cut = len(seg)
+        for kw in ("电话", "手机", "邮编", "邮箱", "传真", "联系人", "开户行", "纳税人"):
+            p = seg.find(kw)
+            if p != -1:
+                cut = min(cut, p)
+        seg = seg[:cut].strip().strip("，,。;；:：")
+        if 5 <= len(seg) <= 80:
+            out.append((start, start + len(seg), "ADDRESS"))
+
+    # 2) 锚点回溯：兜住无标签的地址
+    for m in _ADDR_ANCHOR_RE.finditer(text):
+        s, e = m.span()
+        i = s
+        while i > 0 and s - i < 34:
+            ch = text[i - 1]
+            if ch in _ADDR_LEFT_STOP or not (ch.isalnum() or ch in "-－"):
+                break
+            i -= 1
+        while i < s and text[i] in _ADDR_LEFT_STOP:
+            i += 1
+        tail = _ADDR_TAIL_RE.match(text, e)
+        j = tail.end() if tail else e
+        # 地址后面紧跟普通汉字，说明“村/路/街”只是词的一部分（如“农村商业银行”），不是地址
+        if j < n and _CJK_CHAR_RE.match(text[j]) and text[j] not in "号栋室楼单元院层座户组区":
+            continue
+        cand = text[i:j]
+        if not (6 <= len(cand) <= 80):
+            continue
+        if not (re.search(rf"[{CJK}]", cand) and (re.search(r"\d", cand) or re.search(r"[省市区县]", cand))):
+            continue
+        out.append((i, j, "ADDRESS"))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 开户行 / 老税号
+# ---------------------------------------------------------------------------
+
+_BANK_LABEL_RE = re.compile(r"(?:开户行|开户银行|银行名称|收款银行|开户机构)\s*(?:[:：]\s*|\s{2,})")
+_BANK_VALUE_RE = re.compile(rf"[{CJK}A-Za-z0-9（）()·]{{2,30}}")
+
+
+def find_bank_names(text: str) -> List[Span]:
+    out: List[Span] = []
+    for m in _BANK_LABEL_RE.finditer(text):
+        vm = _BANK_VALUE_RE.match(text, m.end())
+        if not vm:
+            continue
+        val = re.split(r"(?:的|为|是|，|,|。|;|；|\n)", vm.group(0))[0]
+        if 2 <= len(val) <= 30:
+            out.append((m.end(), m.end() + len(val), "BANKNAME"))
+    return out
+
+
+_TAXNO_LABEL_RE = re.compile(r"(?:纳税人识别号|税号|税务登记号)\s*(?:[:：]\s*|\s{2,})")
+_TAXNO_VALUE_RE = re.compile(r"([0-9A-Z]{15,20})")
+
+
+def find_tax_numbers(text: str) -> List[Span]:
+    out: List[Span] = []
+    for m in _TAXNO_LABEL_RE.finditer(text):
+        vm = _TAXNO_VALUE_RE.match(text, m.end())
+        if not vm:
+            continue
+        raw = vm.group(1)
+        if len(raw) == 18 and uscc_valid(raw):
+            continue  # 已由 USCC 规则覆盖
+        if len(raw) >= 15:
+            out.append((m.start(1), m.end(1), "TAXNO"))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 税务 / 证照 / 发票
+# ---------------------------------------------------------------------------
+
+# 税务机关：以“税务局/税务所/税务分局/稽查局”为锚点向前回溯
+_TAXORG_SUFFIX_RE = re.compile(r"(?:税务局|税务所|税务分局|稽查局)")
+_TAXORG_LEAD_STOP = set("向在到由经与和及对为是该本此各某其了着主管所级当地的、，。：:")
+
+
+def find_tax_orgs(text: str) -> List[Span]:
+    out: List[Span] = []
+    for m in _TAXORG_SUFFIX_RE.finditer(text):
+        s, e = m.span()
+        # “主管税务所（科/分局）”这类是字段名，不是机构
+        if e < len(text) and text[e] in "（(：:":
+            continue
+        i = s
+        while i > 0 and s - i < 24:
+            ch = text[i - 1]
+            if not (ch.isalnum() or ch in "·（）()"):
+                break
+            i -= 1
+        seg = text[i:s]
+        if seg.startswith("*"):
+            continue
+        j = 0
+        while j < len(seg) and seg[j] in _TAXORG_LEAD_STOP:
+            j += 1
+        seg = seg[j:].strip("、，。：:")
+        if len(seg) < 2:
+            continue
+        out.append((s - len(seg), e, "TAXORG"))
+    return out
+
+
+_TAXCODE_LABEL_RE = re.compile(
+    r"(?:税务机关代码|税务机构代码|税务机关编码|税务代码|税务机关统一代码)\s*[:：]?\s*"
+)
+_TAXCODE_VALUE_RE = re.compile(r"[0-9A-Z]{6,20}")
+
+
+def find_tax_codes(text: str) -> List[Span]:
+    out: List[Span] = []
+    for m in _TAXCODE_LABEL_RE.finditer(text):
+        vm = _TAXCODE_VALUE_RE.match(text, m.end())
+        if vm:
+            out.append((vm.start(), vm.end(), "TAXCODE"))
+    return out
+
+
+_PROPERTY_LABELS = (
+    "不动产权证号", "不动产权证书号", "不动产权证明号", "房产证号", "房屋所有权证号",
+    "土地使用权证号", "土地证号", "产权证号", "产权证书号", "不动产单元号", "他项权证号",
+    "房产编号", "房源编号", "税源编号", "土地编号", "不动产编号",
+)
+_PROPERTY_LABEL_RE = re.compile(
+    r"(?:" + "|".join(sorted(_PROPERTY_LABELS, key=len, reverse=True)) + r")\s*[:：]?\s*"
+)
+_PROPERTY_VALUE_RE = re.compile(rf"[{CJK}0-9A-Za-z（）()\-—第号]{{4,40}}")
+_PROPERTY_GENERIC_RE = re.compile(
+    rf"[{CJK}]{{0,6}}[(（]\d{{4}}[)）][{CJK}]{{0,12}}不动产权第?\s*\d{{1,12}}\s*号"
+)
+# 房产/税源编号：F33068320240008241、T330683...
+_PROPERTY_CODE_RE = re.compile(r"(?<![0-9A-Za-z])([FT]\d{17})(?![0-9A-Za-z])")
+
+
+def find_property_numbers(text: str) -> List[Span]:
+    out: List[Span] = []
+    # 先用子串预筛，普通文档直接跳过两条正则
+    if "证号" in text or "不动产权" in text or "房产证" in text or "编号" in text:
+        for m in _PROPERTY_LABEL_RE.finditer(text):
+            vm = _PROPERTY_VALUE_RE.match(text, m.end())
+            if not vm:
+                continue
+            val = vm.group(0).rstrip("。，,;；、")
+            if len(val) >= 4:
+                out.append((m.end(), m.end() + len(val), "PROPERTY"))
+    if "不动产权" in text:
+        for m in _PROPERTY_GENERIC_RE.finditer(text):
+            out.append((m.start(), m.end(), "PROPERTY"))
+    for m in _PROPERTY_CODE_RE.finditer(text):
+        out.append((m.start(1), m.end(1), "PROPERTY"))
+    return out
+
+
+_LICENSE_LABEL_RE = re.compile(
+    r"(?:许可证号|许可证编号|许可证号码|经营许可证号|营业执照号|营业执照注册号|"
+    r"资质证书号|备案号|批准文号)\s*[:：]?\s*"
+)
+_LICENSE_VALUE_RE = re.compile(r"[0-9A-Za-z\-（）()／/]{5,30}")
+
+
+def find_licenses(text: str) -> List[Span]:
+    out: List[Span] = []
+    for m in _LICENSE_LABEL_RE.finditer(text):
+        vm = _LICENSE_VALUE_RE.match(text, m.end())
+        if vm:
+            out.append((vm.start(), vm.end(), "LICENSE"))
+    return out
+
+
+_INVOICE_CODE_LABEL_RE = re.compile(r"发票代码\s*[:：]?\s*")
+_INVOICE_CODE_VALUE_RE = re.compile(r"\d{10,12}")
+_INVOICE_NO_LABEL_RE = re.compile(r"发票号码\s*[:：]?\s*")
+_INVOICE_NO_VALUE_RE = re.compile(r"\d{8,20}")
+
+
+def find_invoice_numbers(text: str) -> List[Span]:
+    out: List[Span] = []
+    for m in _INVOICE_CODE_LABEL_RE.finditer(text):
+        vm = _INVOICE_CODE_VALUE_RE.match(text, m.end())
+        if vm:
+            out.append((vm.start(), vm.end(), "INVOICECODE"))
+    for m in _INVOICE_NO_LABEL_RE.finditer(text):
+        vm = _INVOICE_NO_VALUE_RE.match(text, m.end())
+        if vm:
+            out.append((vm.start(), vm.end(), "INVOICENO"))
+    return out
+
+
+_PROJCODE_LABEL_RE = re.compile(
+    r"(?:投资项目代码|项目代码|项目编码|发改立项代码|立项代码)\s*[:：]?\s*"
+)
+_PROJCODE_VALUE_RE = re.compile(r"[0-9A-Za-z\-—/]{8,40}")
+# 全国投资项目在线审批监管平台代码：2017-330000-70-03-088760
+_PROJCODE_RE = re.compile(
+    r"(?<![\dA-Za-z])(\d{4}-\d{6}-\d{2}-\d{2}-\d{6}(?:-\d{3})?)(?![\dA-Za-z])"
+)
+
+
+def find_project_codes(text: str) -> List[Span]:
+    out: List[Span] = []
+    for m in _PROJCODE_LABEL_RE.finditer(text):
+        vm = _PROJCODE_VALUE_RE.match(text, m.end())
+        if vm:
+            out.append((vm.start(), vm.end(), "PROJCODE"))
+    for m in _PROJCODE_RE.finditer(text):
+        out.append((m.start(1), m.end(1), "PROJCODE"))
+    return out
+
+
+_PROJECT_LABEL_RE = re.compile(
+    r"(?:项目名称|工程名称|建设项目名称|用地项目名称)\s*[:：]\s*"
+)
+_PROJECT_VALUE_RE = re.compile(rf"[{CJK}A-Za-z0-9（）()·\-]{{2,40}}")
+
+
+def find_projects(text: str) -> List[Span]:
+    out: List[Span] = []
+    for m in _PROJECT_LABEL_RE.finditer(text):
+        vm = _PROJECT_VALUE_RE.match(text, m.end())
+        if vm:
+            out.append((vm.start(), vm.end(), "PROJECT"))
+    return out
+
+
+# 公文文号：嵊州税甘通〔2025〕2021号、京财税〔2024〕第15号
+_DOCNO_TAIL_RE = re.compile(
+    rf"[〔\[［(（]\s*(\d{{4}})\s*[〕\]］)）]\s*第?\s*(\d{{1,6}})\s*号"
+)
+_DOCNO_STOP_CHARS = set("，,。;；：:、 \t\r\n（）()《》【】“”\"'")
+_DOCNO_STOP_WORDS = ("送达", "印发", "下发", "收到", "依据", "根据", "文号", "编号", "为", "于", "由", "经", "向", "在", "的")
+
+
+def find_doc_numbers(text: str) -> List[Span]:
+    out: List[Span] = []
+    for m in _DOCNO_TAIL_RE.finditer(text):
+        s = m.start()
+        i = s
+        while i > 0 and s - i < 10 and text[i - 1] not in _DOCNO_STOP_CHARS:
+            i -= 1
+        prefix = text[i:s]
+        for w in _DOCNO_STOP_WORDS:
+            if prefix.startswith(w) and len(prefix) > len(w):
+                prefix = prefix[len(w):]
+                i += len(w)
+                break
+        if len(prefix) < 2:
+            continue
+        out.append((i, m.end(), "DOCNO"))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 规则装配
+# ---------------------------------------------------------------------------
+
+BUILTIN_FINDERS: Tuple[Callable[[str], List[Span]], ...] = (
+    find_secrets,
+    find_identifiers,
+    find_tax_numbers,
+    find_invoice_numbers,
+    find_project_codes,
+    find_projects,
+    find_doc_numbers,
+    find_tax_codes,
+    find_property_numbers,
+    find_licenses,
+    find_passports,
+    find_emails,
+    find_phones,
+    find_tels,
+    find_plates,
+    find_social,
+    find_bank_names,
+    find_addresses,
+    find_orgs,
+    find_tax_orgs,
+    find_names,
+    find_places,
+    find_ips,
+)
+
+
+def load_extra_rules(path: str) -> List[Callable[[str], List[Span]]]:
+    """加载外部 JSON 规则。
+
+    文件格式::
+
+        {"rules": [
+          {"name": "EMP_ID", "label": "工号", "pattern": "(?<=工号[:：])\\\\s*[A-Z]{2}\\\\d{6}"},
+          {"name": "PROJECT", "label": "项目代号", "pattern": "PRJ-\\\\d{4}-\\\\d{3}"}
+        ]}
+    """
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    finders: List[Callable[[str], List[Span]]] = []
+    for item in data.get("rules", []):
+        name = str(item["name"]).upper()
+        label = item.get("label") or name
+        if name not in TYPES:
+            TYPES[name] = label
+            PRIORITY.setdefault(name, int(item.get("priority", 72)))
+        rx = re.compile(item["pattern"])
+
+        def _make(rx=rx, name=name):
+            def _find(text: str) -> List[Span]:
+                return [(m.start(), m.end(), name) for m in rx.finditer(text)]
+
+            return _find
+
+        finders.append(_make())
+    return finders
+
+
+def make_literal_finders(entities: Sequence[Tuple[str, str]]) -> List[Callable[[str], List[Span]]]:
+    """为用户交互选定的特定实体词构建精确字面量匹配规则。
+
+    entities: 形如 [("NAME", "刘晓庆"), ("ORG", "管理组"), ...]
+    """
+    by_type: dict[str, list[str]] = {}
+    for t, val in entities:
+        v = val.strip()
+        if v:
+            by_type.setdefault(t, []).append(re.escape(v))
+    finders: List[Callable[[str], List[Span]]] = []
+    for t, words in by_type.items():
+        words.sort(key=len, reverse=True)
+        rx = re.compile(rf"(?:{'|'.join(words)})")
+
+        def _make_finder(rx=rx, ent_type=t):
+            def _find(text: str) -> List[Span]:
+                return [(m.start(), m.end(), ent_type) for m in rx.finditer(text)]
+
+            return _find
+
+        finders.append(_make_finder())
+    return finders
+
+
+def find_ner(text: str) -> List[Span]:
+    """通过本地 NER 小模型提取自由语境中的裸姓名、机构名、地名。"""
+    try:
+        from .ner import NERDetector
+        det = NERDetector.get_instance()
+        if det:
+            return det.find_spans(text)
+    except Exception:
+        pass
+    return []
+
+
+def find_all(
+    text: str,
+    extra: Sequence[Callable[[str], List[Span]]] = (),
+    use_ner: bool = False,
+) -> List[Span]:
+    spans: List[Span] = []
+    for finder in BUILTIN_FINDERS:
+        spans.extend(finder(text))
+    for finder in extra:
+        spans.extend(finder(text))
+    if use_ner:
+        spans.extend(find_ner(text))
+    return spans

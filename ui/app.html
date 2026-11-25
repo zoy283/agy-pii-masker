@@ -1,0 +1,1985 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>隐私保护</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg-primary: var(--color-background-primary, #ffffff);
+      --bg-secondary: var(--color-background-secondary, #f6f7f9);
+      --bg-tertiary: var(--color-background-tertiary, #eef0f4);
+      --bg-info: var(--color-background-info, rgba(37, 99, 235, 0.1));
+      --bg-success: var(--color-background-success, rgba(16, 185, 129, 0.12));
+      --bg-warning: var(--color-background-warning, rgba(245, 158, 11, 0.14));
+      --bg-danger: var(--color-background-danger, rgba(239, 68, 68, 0.12));
+
+      --text-primary: var(--color-text-primary, #18181b);
+      --text-secondary: var(--color-text-secondary, #52525b);
+      --text-tertiary: var(--color-text-tertiary, #71717a);
+      --text-info: var(--color-text-info, #2563eb);
+      --text-success: var(--color-text-success, #059669);
+      --text-warning: var(--color-text-warning, #b45309);
+      --text-danger: var(--color-text-danger, #dc2626);
+
+      --border-primary: var(--color-border-primary, #e4e4e7);
+      --border-secondary: var(--color-border-secondary, #d4d4d8);
+      --border-info: var(--color-border-info, #3b82f6);
+      --border-success: var(--color-border-success, #10b981);
+      --border-warning: var(--color-border-warning, #f59e0b);
+      --border-danger: var(--color-border-danger, #ef4444);
+
+      --ui-font-sans: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+      --ui-font-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+      --radius: 10px;
+    }
+
+    html[data-theme="dark"] {
+      --bg-primary: var(--color-background-primary, #141416);
+      --bg-secondary: var(--color-background-secondary, #1c1d21);
+      --bg-tertiary: var(--color-background-tertiary, #25272d);
+      --bg-info: var(--color-background-info, rgba(59, 130, 246, 0.16));
+      --bg-success: var(--color-background-success, rgba(16, 185, 129, 0.16));
+      --bg-warning: var(--color-background-warning, rgba(245, 158, 11, 0.16));
+      --bg-danger: var(--color-background-danger, rgba(239, 68, 68, 0.18));
+
+      --text-primary: var(--color-text-primary, #f4f4f5);
+      --text-secondary: var(--color-text-secondary, #a1a1aa);
+      --text-tertiary: var(--color-text-tertiary, #71717a);
+      --text-info: var(--color-text-info, #60a5fa);
+      --text-success: var(--color-text-success, #34d399);
+      --text-warning: var(--color-text-warning, #fbbf24);
+      --text-danger: var(--color-text-danger, #f87171);
+
+      --border-primary: var(--color-border-primary, #2a2c32);
+      --border-secondary: var(--color-border-secondary, #383b44);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-family: var(--ui-font-sans);
+      font-size: 12px;
+      line-height: 1.45;
+      padding: 10px;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      user-select: none;
+    }
+
+    /* Header */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      font-size: 13px;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      background: var(--bg-info);
+      color: var(--text-info);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .badges {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--text-tertiary);
+      display: inline-block;
+    }
+
+    .dot.connected {
+      background: var(--text-success);
+    }
+
+    /* Drop Zones */
+    .dropzone {
+      position: relative;
+      border: 1.5px dashed var(--border-secondary);
+      border-radius: var(--radius);
+      background: var(--bg-secondary);
+      padding: 16px 10px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+    }
+
+    .dropzone:hover {
+      border-color: var(--border-info);
+      background: var(--bg-tertiary);
+    }
+
+    .dropzone.dragover {
+      border-color: var(--border-info);
+      background: var(--bg-info);
+      transform: scale(0.992);
+    }
+
+    .dropzone-primary {
+      padding: 20px 10px;
+    }
+
+    .dropzone-icon {
+      width: 30px;
+      height: 30px;
+      margin: 0 auto 7px;
+      border-radius: 8px;
+      background: var(--bg-info);
+      color: var(--text-info);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .dropzone-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .dropzone-sub {
+      margin-top: 3px;
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+
+    .ext-row {
+      margin-top: 8px;
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .ext-tag {
+      font-family: var(--ui-font-mono);
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-primary);
+      border: 1px solid var(--border-primary);
+      color: var(--text-tertiary);
+    }
+
+    /* Symmetric Restore Dropzone */
+    .dropzone-restore:hover,
+    .dropzone-restore.dragover {
+      border-color: var(--border-success);
+    }
+
+    .dropzone-restore.dragover {
+      background: var(--bg-success);
+    }
+
+    .dropzone-restore .dropzone-icon {
+      background: var(--bg-success);
+      color: var(--text-success);
+    }
+
+    /* Section Card */
+    .section {
+      border: 1px solid var(--border-primary);
+      border-radius: var(--radius);
+      background: var(--bg-secondary);
+      overflow: hidden;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .section-head.clickable {
+      cursor: pointer;
+    }
+
+    .section-head.clickable:hover {
+      background: var(--bg-tertiary);
+    }
+
+    .btn-ghost {
+      border: none;
+      background: transparent;
+      color: var(--text-tertiary);
+      font-size: 11px;
+      cursor: pointer;
+      padding: 1px 4px;
+      border-radius: 4px;
+    }
+
+    .btn-ghost:hover {
+      color: var(--text-primary);
+      background: var(--bg-tertiary);
+    }
+
+    .section-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .restore-empty {
+      padding: 8px 9px;
+      font-size: 10.5px;
+      color: var(--text-tertiary);
+    }
+
+    /* File list */
+    .file-list {
+      border-top: 1px solid var(--border-primary);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .file-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 9px;
+      border-bottom: 1px solid var(--border-primary);
+    }
+
+    .file-item:last-child {
+      border-bottom: none;
+    }
+
+    .file-main {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .file-names {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11.5px;
+      min-width: 0;
+    }
+
+    .orig-name {
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 48%;
+    }
+
+    .arrow {
+      color: var(--text-tertiary);
+      flex-shrink: 0;
+    }
+
+    .masked-name {
+      font-family: var(--ui-font-mono);
+      font-size: 11px;
+      color: var(--text-info);
+      background: var(--bg-info);
+      padding: 0 4px;
+      border-radius: 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 52%;
+    }
+
+    .restored-name {
+      font-family: var(--ui-font-mono);
+      font-size: 11px;
+      color: var(--text-success);
+      background: var(--bg-success);
+      padding: 0 4px;
+      border-radius: 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 54%;
+    }
+
+    .file-meta {
+      margin-top: 2px;
+      font-size: 10px;
+      color: var(--text-tertiary);
+    }
+
+    .file-meta .ok {
+      color: var(--text-success);
+    }
+
+    .file-meta .warn {
+      color: var(--text-warning);
+    }
+
+    .file-extra {
+      margin-top: 2px;
+      font-size: 10px;
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .file-extra.warn {
+      color: var(--text-warning);
+    }
+
+    .item-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .btn-chip {
+      border: 1px solid var(--border-secondary);
+      background: var(--bg-primary);
+      color: var(--text-secondary);
+      font-size: 10.5px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .btn-chip:hover {
+      border-color: var(--border-info);
+      color: var(--text-info);
+    }
+
+    .btn-chip.accent {
+      border-color: var(--border-warning);
+      background: var(--bg-warning);
+      color: var(--text-warning);
+      font-weight: 500;
+    }
+
+    .btn-chip.accent:hover {
+      border-color: var(--border-info);
+      color: var(--text-info);
+    }
+
+    .btn-chip.mini {
+      font-size: 10px;
+      padding: 1px 5px;
+    }
+
+    .btn-chip:disabled,
+    .btn-ghost:disabled,
+    .wl-add:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .file-entry {
+      border-bottom: 1px solid var(--border-primary);
+    }
+
+    .file-entry:last-child {
+      border-bottom: none;
+    }
+
+    .file-entry > .file-item {
+      border-bottom: none;
+    }
+
+    .source-badge {
+      font-size: 9.5px;
+      font-weight: 500;
+      padding: 0 4px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      white-space: nowrap;
+      border: 1px solid var(--border-primary);
+      background: var(--bg-primary);
+      color: var(--text-secondary);
+    }
+
+    .source-badge.auto {
+      background: var(--bg-info);
+      color: var(--text-info);
+      border-color: transparent;
+    }
+
+    .source-badge.manual {
+      background: var(--bg-success);
+      color: var(--text-success);
+      border-color: transparent;
+    }
+
+    /* NER Review Drawer inside pending file */
+    .ner-review {
+      border-top: 1px dashed var(--border-warning);
+      background: var(--bg-warning);
+      padding: 7px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .ner-review-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .ner-review-title {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--text-warning);
+    }
+
+    .ner-review-bulk {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .ner-alert-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .ner-alert-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: 6px;
+      background: var(--bg-primary);
+      border: 1px solid var(--border-primary);
+    }
+
+    .ner-alert-info {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      flex: 1;
+      font-size: 11px;
+    }
+
+    .ner-type-tag {
+      font-size: 10px;
+      color: var(--text-warning);
+      font-weight: 500;
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+
+    .ner-val {
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      user-select: text;
+    }
+
+    .ner-alert-actions {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+
+    .progress-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 9px;
+      border-radius: 8px;
+      background: var(--bg-info);
+      color: var(--text-info);
+      font-size: 11px;
+    }
+
+    .progress-bar.restore {
+      background: var(--bg-success);
+      color: var(--text-success);
+    }
+
+    .spinner {
+      width: 11px;
+      height: 11px;
+      border: 1.5px solid currentColor;
+      border-top-color: transparent;
+      border-radius: 50%;
+      flex-shrink: 0;
+      animation: spin 0.75s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .progress-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .wl-empty {
+      font-size: 10.5px;
+      color: var(--text-tertiary);
+    }
+
+    /* Whitelist drawer */
+    .drawer-body {
+      border-top: 1px solid var(--border-primary);
+      padding: 8px 9px;
+      display: none;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .drawer-body.open {
+      display: flex;
+    }
+
+    .wl-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .wl-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: var(--bg-primary);
+      border: 1px solid var(--border-primary);
+      color: var(--text-primary);
+    }
+
+    .wl-tag button {
+      border: none;
+      background: transparent;
+      color: var(--text-tertiary);
+      cursor: pointer;
+      font-size: 11px;
+      line-height: 1;
+      padding: 0 1px;
+    }
+
+    .wl-tag button:hover {
+      color: var(--text-primary);
+    }
+
+    .wl-form {
+      display: flex;
+      gap: 5px;
+    }
+
+    .wl-input {
+      flex: 1;
+      min-width: 0;
+      border: 1px solid var(--border-secondary);
+      border-radius: 6px;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-size: 11px;
+      padding: 4px 7px;
+      outline: none;
+    }
+
+    .wl-input:focus {
+      border-color: var(--border-info);
+    }
+
+    .wl-add {
+      border: 1px solid var(--border-secondary);
+      border-radius: 6px;
+      background: var(--bg-tertiary);
+      color: var(--text-primary);
+      font-size: 11px;
+      padding: 4px 8px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .wl-add:hover {
+      border-color: var(--border-info);
+      color: var(--text-info);
+    }
+
+    /* Toast & Footer */
+    .toast {
+      display: none;
+      padding: 6px 9px;
+      border-radius: 8px;
+      font-size: 11px;
+      background: var(--bg-success);
+      color: var(--text-success);
+      border: 1px solid var(--border-success);
+      word-break: break-word;
+    }
+
+    .toast.warning {
+      background: var(--bg-warning);
+      color: var(--text-warning);
+      border-color: var(--border-warning);
+    }
+
+    .toast.error {
+      background: var(--bg-danger);
+      color: var(--text-danger);
+      border-color: var(--border-danger);
+    }
+
+    .toast.info {
+      background: var(--bg-info);
+      color: var(--text-info);
+      border-color: var(--border-info);
+    }
+
+    .toast.show {
+      display: block;
+    }
+
+    .footer {
+      margin-top: auto;
+      padding-top: 4px;
+      font-size: 10px;
+      color: var(--text-tertiary);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .hidden-input {
+      display: none;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <!-- Compact Header -->
+  <div class="header">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        </svg>
+      </span>
+      <span>隐私保护</span>
+    </div>
+    <div class="badges">
+      <span id="connDot" class="dot" title="正在连接宿主…"></span>
+    </div>
+  </div>
+
+  <!-- Zone 1: Primary Drop-to-Mask -->
+  <div id="maskDrop" class="dropzone dropzone-primary" role="button" tabindex="0">
+    <div class="dropzone-icon" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="17 8 12 3 7 8"/>
+        <line x1="12" y1="3" x2="12" y2="15"/>
+      </svg>
+    </div>
+    <div class="dropzone-title">拖入文件即脱敏</div>
+    <div class="dropzone-sub">脱敏并混淆文件名后自动挂入输入框</div>
+    <div class="ext-row">
+      <span class="ext-tag">DOCX</span>
+      <span class="ext-tag">XLSX</span>
+      <span class="ext-tag">PDF</span>
+      <span class="ext-tag">TXT</span>
+      <span class="ext-tag">CSV</span>
+    </div>
+    <input id="maskInput" class="hidden-input" type="file" multiple />
+  </div>
+
+  <!-- Mask Processing Status -->
+  <div id="maskProgress" class="progress-bar hidden" role="status" aria-live="polite">
+    <span class="spinner" aria-hidden="true"></span>
+    <span id="maskProgressText" class="progress-text">正在脱敏…</span>
+  </div>
+
+  <!-- Attached Masked Files (auto-appears when files exist) -->
+  <div id="fileSection" class="section hidden">
+    <div class="section-head">
+      <span id="fileSectionTitle">已挂入输入框 (0)</span>
+      <button id="clearFiles" class="btn-ghost" type="button">清空</button>
+    </div>
+    <div id="fileList" class="file-list"></div>
+  </div>
+
+  <!-- Toast feedback -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- Zone 2: Symmetric Drop-to-Restore -->
+  <div id="restoreDrop" class="dropzone dropzone-primary dropzone-restore" role="button" tabindex="0">
+    <div class="dropzone-icon" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="1 4 1 10 7 10"/>
+        <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+      </svg>
+    </div>
+    <div class="dropzone-title">拖入文件即还原</div>
+    <div class="dropzone-sub">还原占位符与混淆文件名并导出明文</div>
+    <div class="ext-row">
+      <span class="ext-tag">[[NAME]]</span>
+      <span class="ext-tag">[[ORG]]</span>
+      <span class="ext-tag">masked_file_N → 原名</span>
+    </div>
+    <input id="restoreInput" class="hidden-input" type="file" multiple />
+  </div>
+
+  <!-- Restore Processing Status -->
+  <div id="restoreProgress" class="progress-bar restore hidden" role="status" aria-live="polite">
+    <span class="spinner" aria-hidden="true"></span>
+    <span id="restoreProgressText" class="progress-text">正在还原…</span>
+  </div>
+
+  <!-- Recent Restored Results (always visible, synced with state.json) -->
+  <div id="restoreSection" class="section">
+    <div class="section-head">
+      <span>最近已还原 (<span id="restoreCount">0</span>)</span>
+      <div class="section-actions">
+        <button id="openRestoredDir" class="btn-ghost" type="button" title="打开本地还原目录">打开目录</button>
+        <button id="clearRestoredList" class="btn-ghost hidden" type="button" title="清空最近已还原列表（不删除本地文件）">清空列表</button>
+      </div>
+    </div>
+    <div id="restoreList" class="file-list"></div>
+  </div>
+
+  <!-- Collapsible Whitelist -->
+  <div class="section">
+    <div id="wlToggle" class="section-head clickable">
+      <span>白名单放行 (<span id="wlCount">0</span>)</span>
+      <span id="wlArrow">▸</span>
+    </div>
+    <div id="wlBody" class="drawer-body">
+      <div id="wlTags" class="wl-tags"></div>
+      <form id="wlForm" class="wl-form">
+        <input id="wlInput" class="wl-input" type="text" placeholder="添加不脱敏词条…" />
+        <button id="wlAddBtn" class="wl-add" type="submit">添加</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Footer -->
+  <div class="footer">
+    <span id="engineStatus">正在连接本地引擎…</span>
+    <span id="capStatus">握手中…</span>
+  </div>
+
+  <script>
+    (function () {
+      // ----- SEP-1865 MCP App JSON-RPC Bridge -----
+      const INIT_TIMEOUT_MS = 5000;
+      const TOOL_TIMEOUT_MS = 60000;
+      const CTX_TIMEOUT_MS = 15000;
+      const POLL_TIMEOUT_MS = 15000;
+      const POLL_INTERVAL_MS = 4000;
+      const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+      const B64_CHUNK_SIZE = 0x2000;
+
+      let nextId = 1;
+      const pending = new Map();
+      let hostConnected = false;
+      let hostCapabilities = {};
+      let initPromise = null;
+      let inFlightOps = 0;
+      let pollInFlight = false;
+      let lastSyncedContextJson = '[]';
+      let lastRenderedFilesJson = null;
+      let lastRenderedRestoredJson = null;
+      let lastRenderedWhitelistJson = null;
+
+      function applyTheme(ctx) {
+        if (!ctx) return;
+        if (ctx.theme) {
+          document.documentElement.setAttribute('data-theme', ctx.theme);
+          document.documentElement.style.colorScheme = ctx.theme;
+        }
+        const vars = ctx.styles && ctx.styles.variables;
+        if (vars && typeof vars === 'object') {
+          for (const [k, v] of Object.entries(vars)) {
+            if (typeof v === 'string') {
+              document.documentElement.style.setProperty(k.startsWith('--') ? k : '--' + k, v);
+            }
+          }
+        }
+      }
+
+      function post(msg) {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage(msg, '*');
+          return true;
+        }
+        return false;
+      }
+
+      function request(method, params, timeoutMs) {
+        const limit = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : TOOL_TIMEOUT_MS;
+        if (!window.parent || window.parent === window) {
+          return Promise.reject(new Error('未检测到宿主窗口'));
+        }
+        const id = nextId++;
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            if (pending.has(id)) {
+              pending.delete(id);
+              reject(new Error('请求超时'));
+            }
+          }, limit);
+          pending.set(id, {
+            resolve: (val) => {
+              clearTimeout(timer);
+              resolve(val);
+            },
+            reject: (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          });
+          post({ jsonrpc: '2.0', id, method, params });
+        });
+      }
+
+      function extractContentText(content) {
+        if (!Array.isArray(content)) return '';
+        return content
+          .map((block) => (block && typeof block.text === 'string' ? block.text : ''))
+          .filter(Boolean)
+          .join('\n')
+          .trim();
+      }
+
+      function formatError(err, fallback) {
+        if (!err) return fallback || '操作失败';
+        if (typeof err === 'string') return err;
+        if (err.message === '请求超时' || err.message === 'timeout') {
+          return '请求超时，请稍后重试（大文件或首次初始化可能需要数十秒）';
+        }
+        return err.message || fallback || '操作失败';
+      }
+
+      async function callTool(name, args, timeoutMs) {
+        if (!hostConnected) {
+          throw new Error('未连接隐私保护引擎，请在 Antigravity 侧边面板中使用');
+        }
+        let res;
+        try {
+          res = await request(
+            'tools/call',
+            { name, arguments: args || {} },
+            timeoutMs || TOOL_TIMEOUT_MS
+          );
+        } catch (err) {
+          throw new Error(formatError(err, '调用本地工具失败'));
+        }
+        if (res && res.isError) {
+          const errMsg =
+            (res.structuredContent && res.structuredContent.error) ||
+            extractContentText(res.content) ||
+            '本地工具执行失败';
+          throw new Error(String(errMsg));
+        }
+        if (res && res.structuredContent !== undefined) {
+          return res.structuredContent;
+        }
+        return res || {};
+      }
+
+      async function syncModelContext(blocks) {
+        if (!hostConnected || !hostCapabilities.updateModelContext) {
+          return false;
+        }
+        const safeBlocks = Array.isArray(blocks) ? blocks : [];
+        try {
+          await request(
+            'ui/update-model-context',
+            { content: safeBlocks },
+            CTX_TIMEOUT_MS
+          );
+          lastSyncedContextJson = JSON.stringify(safeBlocks);
+          return true;
+        } catch (err) {
+          showToast('同步对话上下文失败：' + formatError(err), 'warning');
+          return false;
+        }
+      }
+
+      async function syncModelContextIfChanged(blocks, force) {
+        const safeBlocks = Array.isArray(blocks) ? blocks : [];
+        const nextJson = JSON.stringify(safeBlocks);
+        if (!force && nextJson === lastSyncedContextJson) {
+          return false;
+        }
+        return syncModelContext(safeBlocks);
+      }
+
+      window.addEventListener('message', (event) => {
+        const data = event.data;
+        if (!data || typeof data !== 'object' || data.jsonrpc !== '2.0') return;
+
+        // Response to our request
+        if (data.id !== undefined && !data.method) {
+          const entry = pending.get(data.id);
+          if (entry) {
+            pending.delete(data.id);
+            if (data.error) entry.reject(data.error);
+            else entry.resolve(data.result);
+          }
+          return;
+        }
+
+        // Request from host (e.g. ping / resource-teardown)
+        if (data.id !== undefined && data.method) {
+          if (data.method === 'ping' || data.method === 'ui/resource-teardown') {
+            post({ jsonrpc: '2.0', id: data.id, result: {} });
+          } else {
+            post({ jsonrpc: '2.0', id: data.id, error: { code: -32601, message: 'Method not found' } });
+          }
+          return;
+        }
+
+        // Notifications from host
+        if (data.method === 'ui/notifications/host-context-changed') {
+          applyTheme(data.params);
+        } else if (data.method === 'ui/notifications/tool-result') {
+          // Host forwarded initial tool result (e.g. open_pii_masker); no action needed
+        }
+      });
+
+      // ----- App State & DOM References -----
+      const state = {
+        attachedFiles: [],
+        whitelist: [],
+        vaultStats: { entries: 0, files: 0 },
+        nerAvailable: false,
+        restoredDir: '',
+        restoredResults: [],
+      };
+
+      const connDot = document.getElementById('connDot');
+      const engineStatus = document.getElementById('engineStatus');
+      const capStatus = document.getElementById('capStatus');
+      const maskDrop = document.getElementById('maskDrop');
+      const maskInput = document.getElementById('maskInput');
+      const maskProgress = document.getElementById('maskProgress');
+      const maskProgressText = document.getElementById('maskProgressText');
+      const restoreDrop = document.getElementById('restoreDrop');
+      const restoreInput = document.getElementById('restoreInput');
+      const restoreProgress = document.getElementById('restoreProgress');
+      const restoreProgressText = document.getElementById('restoreProgressText');
+      const restoreSection = document.getElementById('restoreSection');
+      const restoreCount = document.getElementById('restoreCount');
+      const restoreList = document.getElementById('restoreList');
+      const openRestoredDir = document.getElementById('openRestoredDir');
+      const clearRestoredList = document.getElementById('clearRestoredList');
+      const fileSection = document.getElementById('fileSection');
+      const fileSectionTitle = document.getElementById('fileSectionTitle');
+      const fileList = document.getElementById('fileList');
+      const clearFiles = document.getElementById('clearFiles');
+      const toast = document.getElementById('toast');
+
+      let toastTimer = null;
+      function showToast(msg, variant) {
+        toast.textContent = String(msg || '');
+        toast.className = 'toast show' + (variant && variant !== 'success' ? ' ' + variant : '');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          toast.classList.remove('show');
+        }, variant === 'error' ? 4800 : 3400);
+      }
+
+      function formatSize(bytes) {
+        const n = Number(bytes) || 0;
+        if (n < 1024) return n + ' B';
+        if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+        return (n / 1048576).toFixed(1) + ' MB';
+      }
+
+      function readFileAsArrayBuffer(file) {
+        if (typeof file.arrayBuffer === 'function') {
+          return file.arrayBuffer();
+        }
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error('读取本地文件失败'));
+          reader.readAsArrayBuffer(file);
+        });
+      }
+
+      function arrayBufferToBase64(buffer) {
+        const bytes = new Uint8Array(buffer);
+        if (bytes.length === 0) return '';
+        const chunks = [];
+        for (let i = 0; i < bytes.length; i += B64_CHUNK_SIZE) {
+          const slice = bytes.subarray(i, Math.min(i + B64_CHUNK_SIZE, bytes.length));
+          chunks.push(String.fromCharCode.apply(null, slice));
+        }
+        return btoa(chunks.join(''));
+      }
+
+      async function fileToBase64(file) {
+        const buf = await readFileAsArrayBuffer(file);
+        return arrayBufferToBase64(buf);
+      }
+
+      function updateFooter() {
+        if (!hostConnected) {
+          engineStatus.textContent = '独立打开 · 未连接本地引擎';
+          capStatus.textContent = '请在 Antigravity 面板中使用';
+          return;
+        }
+        const entries = (state.vaultStats && Number(state.vaultStats.entries)) || 0;
+        const modeText = state.nerAvailable ? '规则+NER 就绪' : '本地规则就绪';
+        engineStatus.textContent = `${modeText} · 映射库 ${entries} 条`;
+        capStatus.textContent = hostCapabilities.updateModelContext
+          ? '上下文同步就绪'
+          : '不支持自动挂入上下文（已降级）';
+      }
+
+      function buildModelContext(attachedFiles) {
+        const list = Array.isArray(attachedFiles) ? attachedFiles : [];
+        const readyFiles = list.filter((item) => item && item.pendingReview !== true);
+        if (readyFiles.length === 0) {
+          return [];
+        }
+        const lines = [
+          '[隐私保护 · 已脱敏安全副本]',
+          '以下文件已在本地完成隐私脱敏与文件名混淆（原件与原文件名已物理隔离）。',
+          '请优先通过 MCP 资源 (`read_resource`) 读取 `pii://masked/<文件名>` 或阅读脱敏副本进行分析；' +
+            '回答及调用 write_file / edit_file 产出文件时，请原样保留 `[[TYPE_N]]` 占位符与 `masked_file_N` 混淆文件名，切勿翻译、拆改括号或猜测明文；' +
+            '修改或输出文件时请保持原脱敏文件名不变（如 `masked_file_1.docx`），确需另存衍生版时必须沿用 `masked_file_N_` 前缀（如 `masked_file_1_修订版.docx`）：',
+        ];
+        const blocks = [];
+        readyFiles.forEach((item) => {
+          const mname = item.maskedName || '';
+          const mpath = item.maskedPath || '';
+          const uri = item.resourceUri || ('pii://masked/' + mname);
+          const cnt = Number(item.maskedCount) || 0;
+          let note = `已脱敏 ${cnt} 处`;
+          if (Array.isArray(item.whitelisted) && item.whitelisted.length > 0) {
+            note += `；白名单放行: ${item.whitelisted.join(', ')}`;
+          }
+          lines.push(`- \`${mname}\`（${note}，资源 URI: \`${uri}\`，脱敏副本路径: \`${mpath}\`）`);
+        });
+        blocks.push({ type: 'text', text: lines.join('\n') });
+        readyFiles.forEach((item) => {
+          const mname = item.maskedName || '';
+          const uri = item.resourceUri || ('pii://masked/' + mname);
+          const cnt = Number(item.maskedCount) || 0;
+          blocks.push({
+            type: 'resource_link',
+            uri,
+            name: mname,
+            description: `已脱敏安全副本（已屏蔽 ${cnt} 处隐私）`,
+            mimeType: 'text/plain',
+          });
+        });
+        return blocks;
+      }
+
+      function upsertAttachedFile(fileItem) {
+        if (!fileItem || typeof fileItem !== 'object' || !fileItem.maskedName) return;
+        const idx = state.attachedFiles.findIndex((x) => x && x.maskedName === fileItem.maskedName);
+        if (idx >= 0) {
+          state.attachedFiles[idx] = fileItem;
+        } else {
+          state.attachedFiles.push(fileItem);
+        }
+        renderFiles();
+      }
+
+      function applyGlobalStatePayload(data) {
+        if (!data || typeof data !== 'object') return;
+        if (Array.isArray(data.recentRestored)) {
+          state.restoredResults = data.recentRestored;
+        }
+        if (Array.isArray(data.whitelist)) {
+          state.whitelist = data.whitelist;
+        }
+        if (data.vaultStats && typeof data.vaultStats === 'object') {
+          state.vaultStats = data.vaultStats;
+        }
+        if (typeof data.nerAvailable === 'boolean') {
+          state.nerAvailable = data.nerAvailable;
+        }
+        if (typeof data.restoredDir === 'string') {
+          state.restoredDir = data.restoredDir;
+        }
+        renderRestored();
+        renderWhitelist();
+        updateFooter();
+      }
+
+      async function resolveNerAlerts(container, payload, successMsg) {
+        if (!(await ensureConnected())) return;
+        const buttons = container ? Array.from(container.querySelectorAll('button')) : [];
+        buttons.forEach((b) => { b.disabled = true; });
+        inFlightOps++;
+        try {
+          const data = await callTool('app_resolve_ner_alerts', payload);
+          applyGlobalStatePayload(data);
+          const updated = data && data.file ? data.file : null;
+          if (updated) {
+            upsertAttachedFile(updated);
+          }
+          await syncModelContextIfChanged(buildModelContext(state.attachedFiles));
+          if (successMsg) {
+            const attachedNow = updated && !updated.pendingReview;
+            showToast(
+              attachedNow ? `${successMsg}，已挂入输入框` : successMsg,
+              'success'
+            );
+          }
+        } catch (err) {
+          showToast('处理复核项失败：' + formatError(err), 'error');
+        } finally {
+          buttons.forEach((b) => {
+            if (b.isConnected) b.disabled = false;
+          });
+          inFlightOps--;
+        }
+      }
+
+      function renderFiles() {
+        const nextJson = JSON.stringify(state.attachedFiles);
+        if (nextJson === lastRenderedFilesJson) return;
+        lastRenderedFilesJson = nextJson;
+
+        const total = state.attachedFiles.length;
+        const pendingCount = state.attachedFiles.filter(
+          (f) => f && f.pendingReview === true && Array.isArray(f.nerAlerts) && f.nerAlerts.length > 0
+        ).length;
+        const readyCount = total - pendingCount;
+        fileSectionTitle.textContent =
+          pendingCount > 0
+            ? `已挂入 (${readyCount}) · 待复核 (${pendingCount})`
+            : `已挂入输入框 (${total})`;
+        fileSection.classList.toggle('hidden', total === 0);
+        fileList.replaceChildren();
+
+        state.attachedFiles.forEach((f) => {
+          const alerts = Array.isArray(f.nerAlerts) ? f.nerAlerts : [];
+          const isPending = f.pendingReview === true && alerts.length > 0;
+
+          const entry = document.createElement('div');
+          entry.className = 'file-entry';
+
+          const row = document.createElement('div');
+          row.className = 'file-item';
+
+          const main = document.createElement('div');
+          main.className = 'file-main';
+
+          const names = document.createElement('div');
+          names.className = 'file-names';
+
+          const orig = document.createElement('span');
+          orig.className = 'orig-name';
+          orig.title = f.origName || '';
+          orig.textContent = f.origName || '';
+
+          const arrow = document.createElement('span');
+          arrow.className = 'arrow';
+          arrow.textContent = '→';
+
+          const masked = document.createElement('span');
+          masked.className = 'masked-name';
+          masked.title = f.resourceUri || f.maskedName || '';
+          masked.textContent = f.maskedName || '';
+
+          names.append(orig, arrow, masked);
+
+          const meta = document.createElement('div');
+          meta.className = 'file-meta';
+
+          const statusSpan = document.createElement('span');
+          const count = Number(f.maskedCount) || 0;
+          if (isPending) {
+            statusSpan.className = 'warn';
+            statusSpan.textContent = `● 待复核 (${alerts.length})`;
+          } else {
+            statusSpan.className = 'ok';
+            statusSpan.textContent = `● 已脱敏 ${count} 处`;
+          }
+
+          const sizeSpan = document.createElement('span');
+          sizeSpan.textContent = isPending
+            ? ` · 已脱敏 ${count} 处 · ${formatSize(f.size)}`
+            : ` · ${formatSize(f.size)}`;
+
+          meta.append(statusSpan, sizeSpan);
+          main.append(names, meta);
+
+          if (Array.isArray(f.whitelisted) && f.whitelisted.length > 0) {
+            const wlLine = document.createElement('div');
+            wlLine.className = 'file-extra';
+            const wlText = '白名单放行：' + f.whitelisted.join('、');
+            wlLine.title = wlText;
+            wlLine.textContent = wlText;
+            main.append(wlLine);
+          }
+
+          const residual = Number(f.residualCount) || 0;
+          if (residual > 0) {
+            const resLine = document.createElement('div');
+            resLine.className = 'file-extra warn';
+            resLine.textContent = `⚠ 疑似残留 ${residual} 处敏感信息，请核查`;
+            main.append(resLine);
+          }
+
+          if (Array.isArray(f.notes) && f.notes.length > 0) {
+            const noteText = f.notes.filter(Boolean).join('；');
+            if (noteText) {
+              const noteLine = document.createElement('div');
+              noteLine.className = 'file-extra';
+              noteLine.title = noteText;
+              noteLine.textContent = noteText;
+              main.append(noteLine);
+            }
+          }
+
+          const rm = document.createElement('button');
+          rm.className = 'btn-ghost';
+          rm.type = 'button';
+          rm.textContent = '×';
+          rm.title = isPending ? '移除待复核文件' : '从输入框移除';
+          rm.addEventListener('click', async () => {
+            rm.disabled = true;
+            state.attachedFiles = state.attachedFiles.filter((x) => x && x.maskedName !== f.maskedName);
+            renderFiles();
+            if (hostConnected) {
+              await syncModelContextIfChanged(buildModelContext(state.attachedFiles));
+            }
+          });
+
+          row.append(main, rm);
+          entry.appendChild(row);
+
+          if (isPending) {
+            const review = document.createElement('div');
+            review.className = 'ner-review';
+
+            const reviewHead = document.createElement('div');
+            reviewHead.className = 'ner-review-head';
+
+            const reviewTitle = document.createElement('span');
+            reviewTitle.className = 'ner-review-title';
+            reviewTitle.textContent = '🔍 疑似遗漏隐私复核';
+
+            const bulk = document.createElement('div');
+            bulk.className = 'ner-review-bulk';
+
+            const maskAllBtn = document.createElement('button');
+            maskAllBtn.className = 'btn-chip accent mini';
+            maskAllBtn.type = 'button';
+            maskAllBtn.textContent = '全部补脱敏';
+            maskAllBtn.addEventListener('click', () => {
+              resolveNerAlerts(
+                review,
+                {
+                  masked_name: f.maskedName,
+                  mask_values: alerts.map((a) => ({ type: a.type, value: a.value })),
+                  whitelist_values: [],
+                  ignore_values: [],
+                  confirm_attach: true,
+                },
+                `已全部补脱敏 ${alerts.length} 项`
+              );
+            });
+
+            const ignoreAllBtn = document.createElement('button');
+            ignoreAllBtn.className = 'btn-chip mini';
+            ignoreAllBtn.type = 'button';
+            ignoreAllBtn.textContent = '忽略并挂入';
+            ignoreAllBtn.addEventListener('click', () => {
+              resolveNerAlerts(
+                review,
+                {
+                  masked_name: f.maskedName,
+                  mask_values: [],
+                  whitelist_values: [],
+                  ignore_values: alerts.map((a) => a.value),
+                  confirm_attach: true,
+                },
+                '已忽略告警'
+              );
+            });
+
+            bulk.append(maskAllBtn, ignoreAllBtn);
+            reviewHead.append(reviewTitle, bulk);
+            review.appendChild(reviewHead);
+
+            const alertList = document.createElement('div');
+            alertList.className = 'ner-alert-list';
+
+            alerts.forEach((a) => {
+              const aRow = document.createElement('div');
+              aRow.className = 'ner-alert-row';
+
+              const aInfo = document.createElement('div');
+              aInfo.className = 'ner-alert-info';
+
+              const typeTag = document.createElement('span');
+              typeTag.className = 'ner-type-tag';
+              typeTag.textContent = `[${a.label || a.type || '实体'}]`;
+
+              const valSpan = document.createElement('span');
+              valSpan.className = 'ner-val';
+              valSpan.title = a.value || '';
+              valSpan.textContent = a.value || '';
+
+              aInfo.append(typeTag, valSpan);
+
+              const aActions = document.createElement('div');
+              aActions.className = 'ner-alert-actions';
+
+              const maskBtn = document.createElement('button');
+              maskBtn.className = 'btn-chip accent mini';
+              maskBtn.type = 'button';
+              maskBtn.textContent = '脱敏';
+              maskBtn.addEventListener('click', () => {
+                resolveNerAlerts(
+                  review,
+                  {
+                    masked_name: f.maskedName,
+                    mask_values: [{ type: a.type, value: a.value }],
+                    whitelist_values: [],
+                    ignore_values: [],
+                    confirm_attach: false,
+                  },
+                  `已补脱敏「${a.value}」`
+                );
+              });
+
+              const wlBtn = document.createElement('button');
+              wlBtn.className = 'btn-chip mini';
+              wlBtn.type = 'button';
+              wlBtn.textContent = '白名单';
+              wlBtn.addEventListener('click', () => {
+                resolveNerAlerts(
+                  review,
+                  {
+                    masked_name: f.maskedName,
+                    mask_values: [],
+                    whitelist_values: [a.value],
+                    ignore_values: [],
+                    confirm_attach: false,
+                  },
+                  `已加入白名单「${a.value}」`
+                );
+              });
+
+              const ignBtn = document.createElement('button');
+              ignBtn.className = 'btn-chip mini';
+              ignBtn.type = 'button';
+              ignBtn.textContent = '忽略';
+              ignBtn.addEventListener('click', () => {
+                resolveNerAlerts(
+                  review,
+                  {
+                    masked_name: f.maskedName,
+                    mask_values: [],
+                    whitelist_values: [],
+                    ignore_values: [a.value],
+                    confirm_attach: false,
+                  },
+                  `已忽略「${a.value}」`
+                );
+              });
+
+              aActions.append(maskBtn, wlBtn, ignBtn);
+              aRow.append(aInfo, aActions);
+              alertList.appendChild(aRow);
+            });
+
+            review.appendChild(alertList);
+            entry.appendChild(review);
+          }
+
+          fileList.appendChild(entry);
+        });
+      }
+
+      function renderRestored() {
+        const nextJson = JSON.stringify(state.restoredResults);
+        if (nextJson === lastRenderedRestoredJson) return;
+        lastRenderedRestoredJson = nextJson;
+
+        const count = state.restoredResults.length;
+        restoreCount.textContent = String(count);
+        clearRestoredList.classList.toggle('hidden', count === 0);
+        restoreList.replaceChildren();
+
+        if (count === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'restore-empty';
+          empty.textContent = '暂无还原记录';
+          restoreList.appendChild(empty);
+          return;
+        }
+
+        state.restoredResults.forEach((item) => {
+          const row = document.createElement('div');
+          row.className = 'file-item';
+
+          const main = document.createElement('div');
+          main.className = 'file-main';
+
+          const names = document.createElement('div');
+          names.className = 'file-names';
+
+          const src = item.source === 'auto' ? 'auto' : 'manual';
+          const badge = document.createElement('span');
+          badge.className = 'source-badge ' + src;
+          badge.textContent = src === 'auto' ? '自动' : '手动';
+          badge.title = src === 'auto' ? '由本地 PostInvocation 钩子自动还原' : '由面板手动拖入还原';
+
+          const inp = document.createElement('span');
+          inp.className = 'orig-name';
+          inp.title = item.inputName || '';
+          inp.textContent = item.inputName || '';
+
+          const arrow = document.createElement('span');
+          arrow.className = 'arrow';
+          arrow.textContent = '→';
+
+          const out = document.createElement('span');
+          out.className = 'restored-name';
+          out.title = item.restoredPath || item.restoredName || '';
+          out.textContent = item.restoredName || '';
+
+          names.append(badge, inp, arrow, out);
+
+          const meta = document.createElement('div');
+          meta.className = 'file-meta';
+
+          const okSpan = document.createElement('span');
+          okSpan.className = 'ok';
+          okSpan.textContent = `已还原 ${Number(item.restoredCount) || 0} 处`;
+          meta.append(okSpan);
+
+          const missing = Number(item.missingCount) || 0;
+          if (missing > 0) {
+            const missSpan = document.createElement('span');
+            missSpan.className = 'warn';
+            missSpan.textContent = ` · ${missing} 处缺失占位符`;
+            if (Array.isArray(item.missingTokens) && item.missingTokens.length > 0) {
+              missSpan.title = '未在映射库找到：' + item.missingTokens.join(', ');
+            }
+            meta.append(missSpan);
+          }
+
+          main.append(names, meta);
+
+          const actions = document.createElement('div');
+          actions.className = 'item-actions';
+
+          const openBtn = document.createElement('button');
+          openBtn.className = 'btn-chip';
+          openBtn.type = 'button';
+          openBtn.textContent = '打开';
+          openBtn.title = item.restoredPath || '打开还原文件';
+          openBtn.addEventListener('click', async () => {
+            if (!(await ensureConnected())) return;
+            openBtn.disabled = true;
+            try {
+              await callTool('app_open_local_path', { target: item.restoredPath || '' });
+            } catch (err) {
+              showToast('打开文件失败：' + formatError(err), 'error');
+            } finally {
+              openBtn.disabled = false;
+            }
+          });
+
+          actions.append(openBtn);
+          row.append(main, actions);
+          restoreList.appendChild(row);
+        });
+      }
+
+      async function ensureConnected() {
+        if (initPromise) {
+          await initPromise;
+        }
+        if (!hostConnected) {
+          showToast('未连接隐私保护引擎，请在 Antigravity 右侧面板中使用', 'warning');
+          return false;
+        }
+        return true;
+      }
+
+      // ----- Serial Upload Queues (Concurrency = 1 per zone) -----
+      const maskQueue = [];
+      let maskRunning = false;
+      let maskDone = 0;
+      let maskTotal = 0;
+
+      function updateMaskProgress(currentName) {
+        if (!maskRunning) {
+          maskProgress.classList.add('hidden');
+          return;
+        }
+        maskProgress.classList.remove('hidden');
+        const idx = Math.min(maskDone + 1, maskTotal);
+        maskProgressText.textContent = `正在脱敏 (${idx}/${maskTotal})：${currentName}`;
+      }
+
+      async function drainMaskQueue() {
+        if (maskRunning) return;
+        maskRunning = true;
+        try {
+          while (maskQueue.length > 0) {
+            const file = maskQueue.shift();
+            if (file.size > MAX_UPLOAD_BYTES) {
+              maskDone++;
+              showToast(
+                `文件「${file.name}」超过 20MB 限制（当前 ${formatSize(file.size)}），已跳过`,
+                'error'
+              );
+              continue;
+            }
+            updateMaskProgress(file.name);
+            inFlightOps++;
+            try {
+              const b64 = await fileToBase64(file);
+              const data = await callTool('app_mask_upload', {
+                filename: file.name,
+                content_base64: b64,
+                size: file.size,
+              });
+              applyGlobalStatePayload(data);
+              const lm = data.file || data.lastMasked;
+              if (lm) {
+                upsertAttachedFile(lm);
+              }
+              await syncModelContextIfChanged(buildModelContext(state.attachedFiles));
+              if (lm) {
+                const pendingAlerts =
+                  lm.pendingReview === true && Array.isArray(lm.nerAlerts) ? lm.nerAlerts.length : 0;
+                const residual = Number(lm.residualCount) || 0;
+                if (pendingAlerts > 0) {
+                  showToast(
+                    `已脱敏 ${lm.maskedName}，发现 ${pendingAlerts} 处疑似遗漏实体，请复核后挂入`,
+                    'warning'
+                  );
+                } else {
+                  const msg =
+                    residual > 0
+                      ? `已脱敏 ${lm.maskedName}（屏蔽 ${lm.maskedCount || 0} 处，疑似残留 ${residual} 处）`
+                      : `已脱敏并挂入：${lm.maskedName}（屏蔽 ${lm.maskedCount || 0} 处）`;
+                  showToast(msg, residual > 0 ? 'warning' : 'success');
+                }
+              }
+            } catch (err) {
+              showToast(`脱敏「${file.name}」失败：${formatError(err)}`, 'error');
+            } finally {
+              inFlightOps--;
+              maskDone++;
+            }
+          }
+        } finally {
+          maskRunning = false;
+          maskDone = 0;
+          maskTotal = 0;
+          updateMaskProgress('');
+        }
+      }
+
+      async function handleMaskFiles(files) {
+        if (!files || !files.length) return;
+        if (!(await ensureConnected())) return;
+        for (const f of files) {
+          maskQueue.push(f);
+          maskTotal++;
+        }
+        drainMaskQueue();
+      }
+
+      const restoreQueue = [];
+      let restoreRunning = false;
+      let restoreDone = 0;
+      let restoreTotal = 0;
+
+      function updateRestoreProgress(currentName) {
+        if (!restoreRunning) {
+          restoreProgress.classList.add('hidden');
+          return;
+        }
+        restoreProgress.classList.remove('hidden');
+        const idx = Math.min(restoreDone + 1, restoreTotal);
+        restoreProgressText.textContent = `正在还原 (${idx}/${restoreTotal})：${currentName}`;
+      }
+
+      function recordRestoredItem(item) {
+        if (!item || typeof item !== 'object') return;
+        const key = item.restoredPath || item.restoredName || '';
+        state.restoredResults = state.restoredResults.filter(
+          (x) => (x.restoredPath || x.restoredName || '') !== key
+        );
+        state.restoredResults.unshift(item);
+        if (state.restoredResults.length > 20) {
+          state.restoredResults.length = 20;
+        }
+        renderRestored();
+      }
+
+      async function drainRestoreQueue() {
+        if (restoreRunning) return;
+        restoreRunning = true;
+        try {
+          while (restoreQueue.length > 0) {
+            const file = restoreQueue.shift();
+            if (file.size > MAX_UPLOAD_BYTES) {
+              restoreDone++;
+              showToast(
+                `文件「${file.name}」超过 20MB 限制（当前 ${formatSize(file.size)}），已跳过`,
+                'error'
+              );
+              continue;
+            }
+            updateRestoreProgress(file.name);
+            inFlightOps++;
+            try {
+              const b64 = await fileToBase64(file);
+              const data = await callTool('app_restore_upload', {
+                filename: file.name,
+                content_base64: b64,
+              });
+              if (data && data.skipped === true) {
+                showToast('未检测到可还原占位符，无需还原', 'info');
+              } else {
+                if (Array.isArray(data.recentRestored)) {
+                  state.restoredResults = data.recentRestored;
+                  renderRestored();
+                } else {
+                  recordRestoredItem(Object.assign({ source: 'manual' }, data));
+                }
+                const missing = Number(data.missingCount) || 0;
+                const msg =
+                  missing > 0
+                    ? `已还原 ${data.restoredName}（还原 ${data.restoredCount || 0} 处，${missing} 处占位符未找到）`
+                    : `还原完成：${data.restoredName}（已还原 ${data.restoredCount || 0} 处）`;
+                showToast(msg, missing > 0 ? 'warning' : 'success');
+              }
+            } catch (err) {
+              showToast(`还原「${file.name}」失败：${formatError(err)}`, 'error');
+            } finally {
+              inFlightOps--;
+              restoreDone++;
+            }
+          }
+        } finally {
+          restoreRunning = false;
+          restoreDone = 0;
+          restoreTotal = 0;
+          updateRestoreProgress('');
+        }
+      }
+
+      async function handleRestoreFiles(files) {
+        if (!files || !files.length) return;
+        if (!(await ensureConnected())) return;
+        for (const f of files) {
+          restoreQueue.push(f);
+          restoreTotal++;
+        }
+        drainRestoreQueue();
+      }
+
+      function bindDropzone(zone, input, handler) {
+        zone.addEventListener('click', () => input.click());
+        zone.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            input.click();
+          }
+        });
+        input.addEventListener('change', () => {
+          if (input.files && input.files.length) {
+            handler(Array.from(input.files));
+            input.value = '';
+          }
+        });
+        ['dragenter', 'dragover'].forEach((ev) => {
+          zone.addEventListener(ev, (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            zone.classList.add('dragover');
+          });
+        });
+        ['dragleave', 'drop'].forEach((ev) => {
+          zone.addEventListener(ev, (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            zone.classList.remove('dragover');
+          });
+        });
+        zone.addEventListener('drop', (e) => {
+          const dt = e.dataTransfer;
+          if (dt && dt.files && dt.files.length) {
+            handler(Array.from(dt.files));
+          }
+        });
+      }
+
+      bindDropzone(maskDrop, maskInput, handleMaskFiles);
+      bindDropzone(restoreDrop, restoreInput, handleRestoreFiles);
+
+      clearFiles.addEventListener('click', async () => {
+        clearFiles.disabled = true;
+        try {
+          state.attachedFiles = [];
+          renderFiles();
+          if (hostConnected) {
+            await syncModelContextIfChanged([], true);
+          }
+          showToast('已清空当前会话挂入列表', 'info');
+        } finally {
+          clearFiles.disabled = false;
+        }
+      });
+
+      function isBusyForPoll() {
+        return maskRunning || restoreRunning || inFlightOps > 0 || pollInFlight;
+      }
+
+      async function refreshState() {
+        if (!hostConnected || isBusyForPoll()) return;
+        pollInFlight = true;
+        try {
+          const data = await callTool('app_get_state', {}, POLL_TIMEOUT_MS);
+          applyGlobalStatePayload(data);
+        } catch (err) {
+          // Silent background poll failure
+        } finally {
+          pollInFlight = false;
+        }
+      }
+
+      openRestoredDir.addEventListener('click', async () => {
+        if (!(await ensureConnected())) return;
+        openRestoredDir.disabled = true;
+        try {
+          await callTool('app_open_local_path', { target: '' });
+        } catch (err) {
+          showToast('打开目录失败：' + formatError(err), 'error');
+        } finally {
+          openRestoredDir.disabled = false;
+        }
+      });
+
+      clearRestoredList.addEventListener('click', async () => {
+        if (!(await ensureConnected())) return;
+        clearRestoredList.disabled = true;
+        inFlightOps++;
+        try {
+          const data = await callTool('app_clear_recent_restored', {});
+          applyGlobalStatePayload(data);
+          showToast('已清空最近已还原列表', 'info');
+        } catch (err) {
+          showToast('清空列表失败：' + formatError(err), 'error');
+        } finally {
+          inFlightOps--;
+          clearRestoredList.disabled = false;
+        }
+      });
+
+      window.addEventListener('focus', () => {
+        refreshState();
+      });
+
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) {
+          refreshState();
+        }
+      });
+
+      // ----- Whitelist Drawer -----
+      const wlToggle = document.getElementById('wlToggle');
+      const wlBody = document.getElementById('wlBody');
+      const wlArrow = document.getElementById('wlArrow');
+      const wlCount = document.getElementById('wlCount');
+      const wlTags = document.getElementById('wlTags');
+      const wlForm = document.getElementById('wlForm');
+      const wlInput = document.getElementById('wlInput');
+      const wlAddBtn = document.getElementById('wlAddBtn');
+
+      function renderWhitelist() {
+        const nextJson = JSON.stringify(state.whitelist);
+        if (nextJson === lastRenderedWhitelistJson) return;
+        lastRenderedWhitelistJson = nextJson;
+
+        wlCount.textContent = String(state.whitelist.length);
+        wlTags.replaceChildren();
+        if (state.whitelist.length === 0) {
+          const empty = document.createElement('span');
+          empty.className = 'wl-empty';
+          empty.textContent = '暂无白名单词条，添加后脱敏时将自动放行';
+          wlTags.appendChild(empty);
+          return;
+        }
+        state.whitelist.forEach((word) => {
+          const tag = document.createElement('span');
+          tag.className = 'wl-tag';
+          const text = document.createElement('span');
+          text.textContent = word;
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = '×';
+          del.title = '移除白名单';
+          del.addEventListener('click', async () => {
+            if (!(await ensureConnected())) return;
+            del.disabled = true;
+            inFlightOps++;
+            try {
+              const data = await callTool('app_whitelist_remove', { word });
+              if (Array.isArray(data.whitelist)) {
+                state.whitelist = data.whitelist;
+                renderWhitelist();
+              }
+              showToast(`已移除白名单：${word}`, 'info');
+            } catch (err) {
+              del.disabled = false;
+              showToast('移除白名单失败：' + formatError(err), 'error');
+            } finally {
+              inFlightOps--;
+            }
+          });
+          tag.append(text, del);
+          wlTags.appendChild(tag);
+        });
+      }
+
+      wlToggle.addEventListener('click', () => {
+        const open = wlBody.classList.toggle('open');
+        wlArrow.textContent = open ? '▾' : '▸';
+      });
+
+      wlForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const val = wlInput.value.trim();
+        if (!val) return;
+        if (!(await ensureConnected())) return;
+        wlAddBtn.disabled = true;
+        inFlightOps++;
+        try {
+          const data = await callTool('app_whitelist_add', { word: val });
+          if (Array.isArray(data.whitelist)) {
+            state.whitelist = data.whitelist;
+            renderWhitelist();
+          }
+          wlInput.value = '';
+          showToast(
+            data.added ? `已添加白名单：${val}` : `词条已在白名单中：${val}`,
+            data.added ? 'success' : 'info'
+          );
+        } catch (err) {
+          showToast('添加白名单失败：' + formatError(err), 'error');
+        } finally {
+          inFlightOps--;
+          wlAddBtn.disabled = false;
+        }
+      });
+
+      // ----- Startup Handshake & Initial State Sync -----
+      async function init() {
+        renderFiles();
+        renderRestored();
+        renderWhitelist();
+
+        try {
+          const res = await request(
+            'ui/initialize',
+            {
+              appInfo: { name: 'pii-masker', version: '1.0.0' },
+              appCapabilities: { availableDisplayModes: ['inline'] },
+              protocolVersion: '2026-01-26',
+            },
+            INIT_TIMEOUT_MS
+          );
+          applyTheme(res && res.hostContext);
+          post({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+
+          hostConnected = true;
+          hostCapabilities = (res && res.hostCapabilities) || {};
+          connDot.classList.add('connected');
+          connDot.title = '已连接 Antigravity 宿主';
+          updateFooter();
+        } catch (err) {
+          hostConnected = false;
+          hostCapabilities = {};
+          connDot.classList.remove('connected');
+          connDot.title = '未连接宿主';
+          updateFooter();
+          return;
+        }
+
+        try {
+          const data = await callTool('app_get_state', {});
+          applyGlobalStatePayload(data);
+        } catch (err) {
+          engineStatus.textContent = '已连接宿主 · 状态加载失败';
+          showToast('加载隐私保护状态失败：' + formatError(err), 'error');
+        }
+
+        setInterval(() => {
+          if (!document.hidden) {
+            refreshState();
+          }
+        }, POLL_INTERVAL_MS);
+      }
+
+      initPromise = init();
+    })();
+  </script>
+</body>
+</html>

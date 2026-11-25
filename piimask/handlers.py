@@ -1,0 +1,1132 @@
+"""文件处理器：按格式读取 -> 扫描/脱敏/还原 -> 写回。
+
+支持：
+* 纯文本族：txt / md / csv / json / log / 代码 / 配置 ...
+* Word：.docx（正文、表格按列识别、页眉页脚、文档属性）
+* Excel：.xlsx / .xlsm（按表头识别整列隐私，单元格级处理）
+* PDF：抽取文字层生成 .txt 转录稿（原 PDF 不离开本地，上传用转录稿）
+"""
+
+from __future__ import annotations
+
+import codecs
+import csv
+import io
+import os
+import re
+import tempfile
+import warnings
+from dataclasses import dataclass, field
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+from .engine import Masker
+from .office_bridge import LEGACY_OFFICE_MAP, convert_legacy_office, target_modern_ext
+from .rules import is_token, looks_like_name
+
+warnings.filterwarnings("ignore", module="openpyxl")
+
+TEXT_EXTS = {
+    ".txt", ".md", ".markdown", ".log", ".json", ".jsonl", ".xml", ".yaml", ".yml",
+    ".ini", ".cfg", ".conf", ".properties", ".sql", ".html", ".htm", ".py", ".js",
+    ".ts", ".tsx", ".jsx", ".java", ".go", ".rs", ".cs", ".c", ".h", ".cpp", ".ps1",
+    ".sh", ".bat", ".tex", ".rst", ".toml", ".env", ".srt", ".vtt",
+}
+CSV_EXTS = {".csv", ".tsv"}
+DOCX_EXTS = {".docx"}
+XLSX_EXTS = {".xlsx", ".xlsm"}
+PPTX_EXTS = {".pptx"}
+PDF_EXTS = {".pdf"}
+LEGACY_OFFICE_EXTS = set(LEGACY_OFFICE_MAP.keys())
+
+ALL_EXTS = TEXT_EXTS | CSV_EXTS | DOCX_EXTS | XLSX_EXTS | PPTX_EXTS | PDF_EXTS | LEGACY_OFFICE_EXTS
+
+# 表头 -> 隐私类型（顺序敏感：先匹配更具体的）
+HEADER_RULES: Tuple[Tuple[Tuple[str, ...], str], ...] = (
+    (("统一社会信用代码", "信用代码", "纳税人识别号", "税号", "税务登记号"), "USCC"),
+    (("身份证", "证件号码", "证件号"), "IDCARD"),
+    (("护照",), "PASSPORT"),
+    (("发票代码",), "INVOICECODE"),
+    (("发票号码",), "INVOICENO"),
+    (("税务机关代码", "税务机构代码"), "TAXCODE"),
+    (("投资项目代码", "项目编码", "项目代码"), "PROJCODE"),
+    (("产权证", "不动产权", "房产证", "房产编号", "房源编号", "税源编号"), "PROPERTY"),
+    (("许可证", "营业执照"), "LICENSE"),
+    (("税务机关", "税务局", "税务所"), "TAXORG"),
+    (("银行卡", "银行账号", "账号", "账户", "卡号"), "BANKCARD"),
+    (("开户行", "开户银行"), "BANKNAME"),
+    (("邮箱", "email", "e-mail", "电子邮件"), "EMAIL"),
+    (("手机", "电话", "联系方式", "联系电话"), "PHONE"),
+    (("地址", "住址", "通讯地址", "联系地址"), "ADDRESS"),
+    (("车牌", "牌照"), "PLATE"),
+    (("公司", "单位", "企业名称", "客户名称", "供应商名称", "纳税人名称", "机构名称"), "ORG"),
+    (("姓名", "名字", "联系人", "负责人", "法定代表人", "法人", "户名", "经办人", "审核人", "复核人", "签字人", "申请人", "收款人", "付款人", "委托人", "办税员"), "NAME"),
+)
+
+_EMPTY_MARKERS = {"", "无", "暂无", "-", "--", "/", "n/a", "na", "null", "none", "nan"}
+_PERSON_ATTRS = {"author", "last_modified_by", "creator", "lastModifiedBy"}
+_GENERIC_AUTHORS = {"admin", "administrator", "user", "microsoft", "wps", "office", "unknown", "openpyxl", "python-docx"}
+
+
+def classify_header(text: object) -> Optional[str]:
+    h = re.sub(r"[\s（）()【】\[\]·•:：]", "", str(text)).lower()
+    if not h:
+        return None
+    for keys, type_ in HEADER_RULES:
+        for k in keys:
+            if k in h:
+                return type_
+    # 组合判断：发票(凭据)代码 / 发票(凭据)号码 这类带括号的写法
+    if ("发票" in h or "票据" in h) and "代码" in h:
+        return "INVOICECODE"
+    if ("发票" in h or "票据" in h) and "号码" in h:
+        return "INVOICENO"
+    if "税务" in h and "代码" in h:
+        return "TAXCODE"
+    if "不动产" in h and "单元" in h:
+        return "PROPERTY"
+    if "项目" in h and "代码" in h:
+        return "PROJCODE"
+    if "项目" in h and "名称" in h:
+        return "PROJECT"
+    return None
+
+
+def _looks_like_header(cells: Sequence[object]) -> bool:
+    """表头行特征：都是短文本，且不含长数字（排除把数据行误判成表头）。"""
+    values = [str(c).strip() for c in cells if c is not None and str(c).strip()]
+    if not values:
+        return False
+    for v in values:
+        if len(v) > 12 or re.search(r"\d{4,}", v) or "\n" in v:
+            return False
+    return True
+
+
+@dataclass
+class FileResult:
+    src: str
+    dst: str
+    fmt: str
+    action: str
+    stats: Dict[str, int] = field(default_factory=dict)
+    residual: List[Tuple[str, str]] = field(default_factory=list)
+    ner_alerts: List[Tuple[str, str]] = field(default_factory=list)
+    whitelisted: List[Tuple[str, str]] = field(default_factory=list)
+    notes: List[str] = field(default_factory=list)
+    ms: float = 0.0
+    size: int = 0
+    restored: int = 0
+    missing: int = 0
+    missing_tokens: List[str] = field(default_factory=list)
+    suspect: int = 0
+
+    @property
+    def total(self) -> int:
+        return sum(self.stats.values())
+
+
+# ---------------------------------------------------------------------------
+# 基础 IO
+# ---------------------------------------------------------------------------
+
+
+def decode_bytes(data: bytes) -> Tuple[str, str]:
+    if data.startswith(codecs.BOM_UTF8):
+        return data.decode("utf-8-sig"), "utf-8-sig"
+    for enc in ("utf-8", "gb18030"):
+        try:
+            return data.decode(enc), enc
+        except UnicodeDecodeError:
+            continue
+    return data.decode("latin-1"), "latin-1"
+
+
+def read_text(path: str) -> Tuple[str, str]:
+    with open(path, "rb") as fh:
+        data = fh.read()
+    return decode_bytes(data)
+
+
+def write_text(path: str, text: str, encoding: str) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", encoding=encoding, newline="") as fh:
+        fh.write(text)
+
+
+def looks_binary(data: bytes) -> bool:
+    return b"\x00" in data[:8192]
+
+
+def _scan_text(text: str, masker: Masker, res: FileResult) -> None:
+    for _, _, type_ in masker.detect(text):
+        res.stats[type_] = res.stats.get(type_, 0) + 1
+
+
+def _audit(text: str, masker: Masker, res: FileResult) -> None:
+    """脱敏后自检：高置信残留进 residual（会阻断），低置信只计数提示，NER 二次审查记录 alerts。"""
+    confident, suspects = masker.audit_split(text)
+    if confident:
+        res.residual.extend(confident)
+    if suspects:
+        res.suspect += suspects
+    ner_hits = masker.audit_ner_entities(text)
+    if ner_hits:
+        res.ner_alerts.extend(ner_hits)
+    if masker.whitelisted_hits:
+        res.whitelisted.extend(masker.whitelisted_hits)
+        masker.whitelisted_hits = []
+
+
+# ---------------------------------------------------------------------------
+# 文本族
+# ---------------------------------------------------------------------------
+
+
+def process_text(src: str, dst: str, masker: Masker, action: str, res: FileResult) -> None:
+    text, enc = read_text(src)
+    if action == "scan":
+        _scan_text(text, masker, res)
+        return
+    if action == "mask":
+        out = masker.mask_text(text, res.stats).text
+        _audit(out, masker, res)
+    else:
+        out = masker.restore_text(text)
+    write_text(dst, out, enc)
+
+
+# ---------------------------------------------------------------------------
+# CSV / TSV
+# ---------------------------------------------------------------------------
+
+_CSV_DELIMS = ",;\t|"
+
+
+def _read_csv(src: str) -> Tuple[List[List[str]], str, str, object]:
+    text, enc = read_text(src)
+    sample = text[:8192]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=_CSV_DELIMS)
+    except csv.Error:
+        dialect = csv.excel_tab if src.lower().endswith(".tsv") else csv.excel
+    rows = list(csv.reader(io.StringIO(text, newline=""), dialect))
+    return rows, enc, text, dialect
+
+
+def process_csv(src: str, dst: str, masker: Masker, action: str, res: FileResult) -> None:
+    rows, enc, text, dialect = _read_csv(src)
+    if not rows:
+        if action != "scan":
+            write_text(dst, text, enc)
+        return
+
+    col_types = [classify_header(c) for c in rows[0]]
+    header_ok = any(col_types)
+
+    if action == "scan":
+        for r, row in enumerate(rows):
+            for c, cell in enumerate(row):
+                if not cell:
+                    continue
+                t = col_types[c] if c < len(col_types) else None
+                if t and r > 0 and cell.strip().lower() not in _EMPTY_MARKERS and not is_token(cell.strip()):
+                    res.stats[t] = res.stats.get(t, 0) + 1
+                else:
+                    _scan_text(cell, masker, res)
+        return
+
+    if not header_ok:
+        if action == "mask":
+            out = masker.mask_text(text, res.stats).text
+            _audit(out, masker, res)
+        else:
+            out = masker.restore_text(text)
+        write_text(dst, out, enc)
+        res.notes.append("未识别到表头，按纯文本处理")
+        return
+
+    if action == "mask":
+        for r, row in enumerate(rows):
+            for c, cell in enumerate(row):
+                if not cell:
+                    continue
+                t = col_types[c] if c < len(col_types) else None
+                if t and r > 0 and cell.strip().lower() not in _EMPTY_MARKERS and not is_token(cell.strip()):
+                    row[c] = masker.mask_cell(cell, t, res.stats).text
+                else:
+                    masked = masker.mask_text(cell, res.stats).text
+                    if masked != cell:
+                        row[c] = masked
+    else:
+        for row in rows:
+            for c, cell in enumerate(row):
+                if cell and masker.has_tokens(cell):
+                    row[c] = masker.restore_text(cell)
+
+    lineterm = "\r\n" if "\r\n" in text else "\n"
+    buf = io.StringIO(newline="")
+    csv.writer(buf, dialect=dialect, lineterminator=lineterm).writerows(rows)
+    out = buf.getvalue()
+    if action == "mask":
+        _audit(out, masker, res)
+    write_text(dst, out, enc)
+
+
+# ---------------------------------------------------------------------------
+# Word
+# ---------------------------------------------------------------------------
+
+
+def _all_paragraphs(doc) -> Iterable:
+    """抽取全部段落（含表格、页眉页脚），供文本提取/审计使用。"""
+    def gen(obj):
+        if obj is None:
+            return
+        for p in obj.paragraphs:
+            if p.runs:
+                yield p
+        for table in getattr(obj, "tables", []):
+            for row in table.rows:
+                for cell in row.cells:
+                    yield from gen(cell)
+
+    yield from gen(doc)
+    for section in doc.sections:
+        for part in (
+            section.header, section.footer,
+            section.first_page_header, section.first_page_footer,
+            section.even_page_header, section.even_page_footer,
+        ):
+            yield from gen(part)
+
+
+def _run_spans(runs, edits: Sequence[Tuple[int, int, str]]) -> None:
+    """把 (start, end, replacement) 按字符偏移映射回各个 run。
+
+    从后往前替换：靠后的改动不影响靠前的偏移。跨 run 的命中把占位符放进起始 run，
+    并把后续 run 中被覆盖的字符删掉，尽量保留其余 run 的格式。
+    """
+    for start, end, repl in sorted(edits, key=lambda s: s[0], reverse=True):
+        offsets: List[Tuple[int, int]] = []
+        pos = 0
+        for r in runs:
+            offsets.append((pos, pos + len(r.text)))
+            pos += len(r.text)
+
+        i = next((k for k, (s, e) in enumerate(offsets) if s <= start < e), None)
+        j = next((k for k, (s, e) in enumerate(offsets) if s < end <= e), None)
+        if i is None or j is None:
+            continue
+        if i == j:
+            t = runs[i].text
+            ls = start - offsets[i][0]
+            le = end - offsets[i][0]
+            runs[i].text = t[:ls] + repl + t[le:]
+        else:
+            runs[i].text = runs[i].text[: start - offsets[i][0]] + repl
+            for k in range(i + 1, j):
+                runs[k].text = ""
+            runs[j].text = runs[j].text[end - offsets[j][0]:]
+
+
+def _handle_paragraph(p, masker: Masker, action: str, res: FileResult) -> None:
+    full = "".join(r.text for r in p.runs)
+    if not full:
+        return
+    if action == "scan":
+        _scan_text(full, masker, res)
+        return
+    if action == "mask":
+        spans = masker.detect(full)
+        if not spans:
+            return
+        edits = [(s, e, masker.token_for(full[s:e], t, res.stats)) for s, e, t in spans]
+        _run_spans(p.runs, edits)
+        _audit("".join(r.text for r in p.runs), masker, res)
+    else:
+        if not masker.has_tokens(full):
+            return
+        edits = [(m.start(), m.end(), masker.restore_text(m.group(0))) for m in masker.iter_tokens(full)]
+        _run_spans(p.runs, edits)
+
+
+def _mask_cell_text(cell, type_: str, masker: Masker, res: FileResult) -> None:
+    """整格脱敏：按段落分别替换，保留段落结构，方便原样还原。"""
+    for p in cell.paragraphs:
+        if not p.runs:
+            continue
+        full = "".join(r.text for r in p.runs)
+        value = full.strip()
+        if len(value) < 2:
+            continue
+        token = masker.token_for(value, type_, res.stats)
+        p.runs[0].text = token
+        for r in p.runs[1:]:
+            r.text = ""
+        _audit(token, masker, res)
+
+
+def _handle_table(table, masker: Masker, action: str, res: FileResult) -> None:
+    rows = list(table.rows)
+    if not rows:
+        return
+
+    header_row = 0
+    header_types: List[Optional[str]] = [None] * len(rows[0].cells)
+    for idx, row in enumerate(rows[:3]):
+        if not _looks_like_header([cell.text for cell in row.cells]):
+            continue
+        types = [classify_header(cell.text) for cell in row.cells]
+        if sum(1 for t in types if t) >= 2:
+            header_row, header_types = idx, types
+            break
+
+    for r, row in enumerate(rows):
+        for c, cell in enumerate(row.cells):
+            t = header_types[c] if c < len(header_types) else None
+            text = cell.text.strip()
+            use_cell_rule = r > header_row and bool(t) and text.lower() not in _EMPTY_MARKERS and len(text) >= 2 and not is_token(text)
+            if action == "scan":
+                if use_cell_rule:
+                    res.stats[t] = res.stats.get(t, 0) + 1
+                for p in cell.paragraphs:
+                    _handle_paragraph(p, masker, action, res)
+            elif action == "mask" and use_cell_rule:
+                _mask_cell_text(cell, t, masker, res)
+            else:
+                for p in cell.paragraphs:
+                    _handle_paragraph(p, masker, action, res)
+            for inner in cell.tables:
+                _handle_table(inner, masker, action, res)
+
+
+def _mask_xml_node(node, masker: Masker, action: str, res: FileResult) -> None:
+    text = node.text
+    if not text:
+        return
+    if action == "scan":
+        _scan_text(text, masker, res)
+        return
+    if action == "mask":
+        new = masker.mask_text(text, res.stats).text
+        if new != text:
+            node.text = new
+            _audit(new, masker, res)
+    elif masker.has_tokens(text):
+        node.text = masker.restore_text(text)
+
+
+def _handle_docx_extra(doc, masker: Masker, action: str, res: FileResult) -> None:
+    """处理 python-docx 默认读不到的文本：修订痕迹、文本框、批注、脚注/尾注。
+
+    修订里“被删除的文字”在 Word 里会以删除线显示，python-docx 的 paragraph.text
+    却读不到 —— 这是最容易被忽略的泄露点。
+    """
+    try:
+        from docx.oxml.ns import qn
+    except Exception:
+        return
+
+    for part in doc.part.package.iter_parts():
+        element = getattr(part, "element", None)
+        if element is None:
+            continue
+        for node in element.iter(qn("w:delText")):
+            _mask_xml_node(node, masker, action, res)
+        for ins in element.iter(qn("w:ins")):
+            for node in ins.iter(qn("w:t")):
+                _mask_xml_node(node, masker, action, res)
+        for box in element.iter(qn("w:txbxContent")):
+            for node in box.iter(qn("w:t")):
+                _mask_xml_node(node, masker, action, res)
+        author_attr = qn("w:author")
+        for rev_tag in (qn("w:del"), qn("w:ins"), qn("w:comment")):
+            for rev_node in element.iter(rev_tag):
+                author_val = rev_node.get(author_attr)
+                if not author_val or not author_val.strip():
+                    continue
+                if action == "scan":
+                    _scan_text(author_val, masker, res)
+                elif action == "mask":
+                    if author_val.strip().lower() not in _GENERIC_AUTHORS and not is_token(author_val.strip()):
+                        masked_a = masker.mask_cell(author_val, "NAME", res.stats).text
+                        if masked_a != author_val:
+                            rev_node.set(author_attr, masked_a)
+                else:
+                    restored_a = masker.restore_text(author_val)
+                    if restored_a != author_val:
+                        rev_node.set(author_attr, restored_a)
+
+    try:
+        for comment in doc.comments:
+            for p in getattr(comment, "paragraphs", []):
+                _handle_paragraph(p, masker, action, res)
+    except Exception:
+        pass
+
+    try:
+        from lxml import etree
+    except Exception:
+        etree = None
+    if etree is not None:
+        for part in doc.part.package.iter_parts():
+            name = str(part.partname)
+            if not (name.endswith("footnotes.xml") or name.endswith("endnotes.xml")):
+                continue
+            try:
+                root = etree.fromstring(part.blob)
+            except Exception:
+                continue
+            changed = False
+            for node in root.iter(qn("w:t")):
+                before = node.text
+                _mask_xml_node(node, masker, action, res)
+                if node.text != before:
+                    changed = True
+            if changed and action != "scan":
+                part._blob = etree.tostring(
+                    root, xml_declaration=True, encoding="UTF-8", standalone=True
+                )
+
+
+def _docx_props(doc) -> List[Tuple[str, str]]:
+    cp = doc.core_properties
+    return [
+        ("author", cp.author or ""),
+        ("last_modified_by", cp.last_modified_by or ""),
+        ("title", cp.title or ""),
+        ("subject", cp.subject or ""),
+        ("comments", cp.comments or ""),
+        ("keywords", cp.keywords or ""),
+        ("category", cp.category or ""),
+    ]
+
+
+def process_docx(src: str, dst: str, masker: Masker, action: str, res: FileResult) -> None:
+    from docx import Document
+
+    doc = Document(src)
+
+    for p in doc.paragraphs:
+        _handle_paragraph(p, masker, action, res)
+    for table in doc.tables:
+        _handle_table(table, masker, action, res)
+    for section in doc.sections:
+        for part in (
+            section.header, section.footer,
+            section.first_page_header, section.first_page_footer,
+            section.even_page_header, section.even_page_footer,
+        ):
+            if part is None:
+                continue
+            for p in part.paragraphs:
+                _handle_paragraph(p, masker, action, res)
+            for table in part.tables:
+                _handle_table(table, masker, action, res)
+
+    cp = doc.core_properties
+    for attr, value in _docx_props(doc):
+        if not value:
+            continue
+        if action == "scan":
+            _scan_text(value, masker, res)
+        elif action == "mask":
+            if attr in _PERSON_ATTRS and value.strip().lower() not in _GENERIC_AUTHORS and not is_token(value.strip()):
+                masked = masker.mask_cell(value, "NAME", res.stats).text
+            else:
+                masked = masker.mask_text(value, res.stats).text
+            if masked != value:
+                setattr(cp, attr, masked)
+        else:
+            restored = masker.restore_text(value)
+            if restored != value:
+                setattr(cp, attr, restored)
+
+    _handle_docx_extra(doc, masker, action, res)
+
+    if action == "scan":
+        return
+    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+    doc.save(dst)
+
+
+# ---------------------------------------------------------------------------
+# Excel
+# ---------------------------------------------------------------------------
+
+
+def _xlsx_header(ws) -> Tuple[int, Dict[int, str]]:
+    """返回 (表头所在行号, 列类型)。没有可信表头时返回 (0, {})。"""
+    max_row = min(ws.max_row or 0, 10)
+    max_col = min(ws.max_column or 0, 100)
+    for row in ws.iter_rows(min_row=1, max_row=max_row, max_col=max_col):
+        if not _looks_like_header([c.value for c in row]):
+            continue
+        hits = {c.column: classify_header(c.value) for c in row if c.value is not None}
+        hits = {k: v for k, v in hits.items() if v}
+        if len(hits) >= 2:
+            return row[0].row, hits
+    return 0, {}
+
+
+def _cell_text(cell) -> Optional[str]:
+    value = cell.value
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return None if value.startswith("=") else value
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return str(int(value)) if float(value).is_integer() else str(value)
+    return None
+
+
+# “标签独立成格”的中文表头 -> 类型（用于 标签在左/上、值在右/下 的版式）
+_CELL_LABELS: Dict[str, str] = {
+    "纳税人识别号": "USCC", "统一社会信用代码": "USCC", "税号": "USCC",
+    "纳税人名称": "ORG", "单位名称": "ORG", "公司名称": "ORG", "客户名称": "ORG",
+    "项目名称": "PROJECT", "建设项目名称": "PROJECT", "用地项目名称": "PROJECT", "工程名称": "PROJECT",
+    "项目地址": "ADDRESS", "地址": "ADDRESS", "注册地址": "ADDRESS", "项目所在地": "ADDRESS",
+    "主管税务机关": "TAXORG", "项目所在地主管税务机关": "TAXORG", "税务机关": "TAXORG",
+    "投资项目代码": "PROJCODE", "项目代码": "PROJCODE", "项目编码": "PROJCODE",
+    "不动产权证号": "PROPERTY", "不动产权证书号": "PROPERTY", "不动产单元号": "PROPERTY",
+    "房产证号": "PROPERTY", "土地证号": "PROPERTY",
+    "建设用地规划许可证编号": "LICENSE", "建设工程规划许可证编号": "LICENSE",
+    "许可证编号": "LICENSE", "许可证号": "LICENSE", "营业执照号": "LICENSE",
+    "发票代码": "INVOICECODE", "发票号码": "INVOICENO",
+    "开户行": "BANKNAME", "开户银行": "BANKNAME",
+    "姓名": "NAME", "联系人": "NAME", "法定代表人": "NAME",
+    "身份证号": "IDCARD", "身份证号码": "IDCARD",
+    "联系电话": "PHONE", "手机号": "PHONE", "电话": "PHONE",
+}
+
+
+def _norm_label(text: str) -> str:
+    t = str(text).strip().lstrip("*＊").strip()
+    return re.sub(r"[\s:：]+$", "", t)
+
+
+def _label_type(text: str) -> Optional[str]:
+    """判断单元格是不是“纯标签格”（整格只有标签，没有值）。"""
+    t = _norm_label(text)
+    if not t or ":" in t or "：" in t or len(t) > 14:
+        return None
+    if t in _CELL_LABELS:
+        return _CELL_LABELS[t]
+    # 兼容 “建筑工程施工许可证编号”“预售许可证编号” 这类长标签
+    if "发票" in t or "票据" in t:
+        if "代码" in t:
+            return "INVOICECODE"
+        if "号码" in t or "编号" in t:
+            return "INVOICENO"
+    if "税务" in t and "代码" in t:
+        return "TAXCODE"
+    if "许可证" in t or "执照" in t:
+        return "LICENSE"
+    if "备案" in t and ("编号" in t or "号" in t or "码" in t):
+        return "LICENSE"
+    if t.endswith(("证书编号", "证号", "证书号")):
+        return "LICENSE"
+    if "产权" in t or "不动产" in t or "房产证" in t or "土地证" in t:
+        return "PROPERTY"
+    if t.endswith(("地址", "地点", "位置")):
+        return "ADDRESS"
+    if "项目" in t and ("代码" in t or "编码" in t):
+        return "PROJCODE"
+    if t.endswith("名称") and any(k in t for k in ("项目", "工程", "楼盘", "小区")):
+        return "PROJECT"
+    if t.endswith("名称") and any(k in t for k in ("单位", "公司", "客户", "企业")):
+        return "ORG"
+    return None
+
+
+def _cell_fits(value: str, type_: str) -> bool:
+    """列/标签指向的单元格，内容是否像该类型（避免把表头残留的 * / 编号当数据）。"""
+    v = value.strip()
+    if not v or v in {"*", "＊"} or v.lower() in _EMPTY_MARKERS:
+        return False
+    if type_ == "NAME":
+        return 2 <= len(v) <= 8 and bool(re.search(r"[\u4e00-\u9fff]", v))
+    if type_ in ("ORG", "PROJECT", "ADDRESS", "BANKNAME", "TAXORG"):
+        return len(v) >= 4
+    if type_ == "IDCARD":
+        return bool(re.fullmatch(r"\d{15}[\dXx]?", v))
+    if type_ == "USCC":
+        return bool(re.fullmatch(r"[0-9A-Za-z]{15,18}", v))
+    if type_ == "PHONE":
+        return bool(re.fullmatch(r"[\d+\- ]{7,20}", v))
+    if type_ == "EMAIL":
+        return "@" in v
+    if type_ == "BANKCARD":
+        return bool(re.fullmatch(r"[\d ]{12,25}", v))
+    if type_ in ("INVOICECODE", "INVOICENO", "TAXCODE"):
+        return bool(re.fullmatch(r"\d{4,20}", v))
+    if type_ in ("LICENSE", "PROPERTY", "PROJCODE"):
+        return len(v) >= 4 and any(ch.isdigit() for ch in v)
+    if type_ == "PLATE":
+        return len(v) >= 6
+    return len(v) >= 2
+
+
+_LABEL_TAILS = (
+    "名称", "编号", "代码", "编码", "证号", "证书", "日期", "时间", "金额", "面积",
+    "位置", "单位", "类型", "状态", "方式", "地点", "期限", "说明", "备注", "序号",
+    "文号", "帐号", "账号", "电话", "邮箱", "性质", "率", "地址",
+)
+
+
+def _is_labelish(text: str) -> bool:
+    """粗判“这是字段名而不是值”，避免把“合同开工日期”“用地位置”当数据脱敏。"""
+    t = _norm_label(text)
+    if not t or len(t) > 14 or re.search(r"\d", t):
+        return False
+    if t in _CELL_LABELS or _label_type(t):
+        return True
+    if t.endswith(_LABEL_TAILS):
+        return True
+    if t.endswith("人") and len(t) <= 6:
+        return True
+    if t.endswith("号") and len(t) <= 5:
+        return True
+    return False
+
+
+def _xlsx_label_plan(ws) -> Dict[Tuple[int, int], str]:
+    """由“标签格”推断出要整格脱敏的数据格：先看右邻，再看下方。"""
+    max_row = ws.max_row or 0
+    max_col = ws.max_column or 0
+    if not max_row or not max_col:
+        return {}
+    texts: Dict[Tuple[int, int], str] = {}
+    for row in ws.iter_rows(min_row=1, max_row=max_row, max_col=max_col):
+        for cell in row:
+            if cell.value is None:
+                continue
+            text = _cell_text(cell)
+            if text:
+                texts[(cell.row, cell.column)] = text
+
+    labels = {pos: _label_type(text) for pos, text in texts.items()}
+    labels = {pos: t for pos, t in labels.items() if t}
+    plan: Dict[Tuple[int, int], str] = {}
+    for (r, c), t in labels.items():
+        target = None
+        for cc in range(c + 1, min(c + 7, max_col + 1)):
+            pos = (r, cc)
+            if pos not in texts:
+                continue
+            if pos in labels or _is_labelish(texts[pos]):
+                break  # 右边还是字段名，说明这是表头行，改看下一行
+            target = pos
+            break
+        if target is not None:
+            if target not in plan and _cell_fits(texts[target], t):
+                plan[target] = t
+            continue
+        # 只有“表头行”（同一行至少两个标签）才向下延伸，避免单标签误吃整列
+        if sum(1 for pos in labels if pos[0] == r) < 2:
+            continue
+        rr = r + 1
+        blanks = 0
+        while rr <= max_row:
+            pos = (rr, c)
+            if pos not in texts:
+                blanks += 1
+                if blanks > 2:
+                    break
+                rr += 1
+                continue
+            if pos in labels or _is_labelish(texts[pos]) or not _cell_fits(texts[pos], t):
+                break
+            plan.setdefault(pos, t)
+            blanks = 0
+            rr += 1
+    return plan
+
+
+def _data_start_row(ws, header_row: int) -> int:
+    """跳过表头下面那些 '* ' 或 1~2 位编号的残留行。"""
+    r = header_row + 1
+    limit = min((ws.max_row or 0), header_row + 3)
+    while r <= limit:
+        vals = [_cell_text(c) for c in ws[r] if c.value is not None]
+        vals = [v for v in vals if v]
+        if not vals:
+            r += 1
+            continue
+        if all(v.strip() in {"*", "＊"} or re.fullmatch(r"\d{1,2}", v.strip()) for v in vals):
+            r += 1
+            continue
+        break
+    return r
+
+
+def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResult) -> None:
+    from openpyxl import load_workbook
+
+    wb = load_workbook(src)
+    if src.lower().endswith(".xlsm"):
+        res.notes.append("xlsm 回写后 VBA 宏可能丢失，请保留原件")
+
+    for ws in wb.worksheets:
+        if action == "restore":
+            for row in ws.iter_rows():
+                for cell in row:
+                    as_text = _cell_text(cell)
+                    if as_text and masker.has_tokens(as_text):
+                        cell.value = masker.restore_text(as_text)
+            continue
+
+        header_row, col_types = _xlsx_header(ws)
+        data_start = _data_start_row(ws, header_row) if header_row else 0
+        plan = _xlsx_label_plan(ws)
+
+        for row in ws.iter_rows():
+            for cell in row:
+                as_text = _cell_text(cell)
+                if as_text is None:
+                    continue
+                stripped = as_text.strip()
+                if is_token(stripped):
+                    continue
+
+                planned = plan.get((cell.row, cell.column))
+                t = planned
+                if t is None and data_start and cell.row >= data_start and not _label_type(stripped):
+                    col_type = col_types.get(cell.column)
+                    if col_type and _cell_fits(stripped, col_type):
+                        t = col_type
+
+                if action == "scan":
+                    if t:
+                        res.stats[t] = res.stats.get(t, 0) + 1
+                    else:
+                        _scan_text(as_text, masker, res)
+                    continue
+
+                if t:
+                    cell.value = masker.mask_cell(as_text, t, res.stats).text
+                else:
+                    new = masker.mask_text(as_text, res.stats).text
+                    if new != as_text:
+                        cell.value = new
+                    _audit(new, masker, res)
+
+    props = wb.properties
+    for attr in ("creator", "lastModifiedBy", "title", "subject", "description", "keywords"):
+        value = getattr(props, attr, None)
+        if not value:
+            continue
+        if action == "scan":
+            _scan_text(str(value), masker, res)
+        elif action == "mask":
+            if attr in _PERSON_ATTRS and str(value).strip().lower() not in _GENERIC_AUTHORS and not is_token(str(value).strip()):
+                masked = masker.mask_cell(str(value), "NAME", res.stats).text
+            else:
+                masked = masker.mask_text(str(value), res.stats).text
+            if masked != value:
+                setattr(props, attr, masked)
+        else:
+            restored = masker.restore_text(str(value))
+            if restored != value:
+                setattr(props, attr, restored)
+
+    if action == "scan":
+        wb.close()
+        return
+    try:
+        wb.calculation.fullCalcOnLoad = True  # 让 Excel 打开时重算，避免缓存值丢失
+    except Exception:
+        pass
+    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+    wb.save(dst)
+
+
+# ---------------------------------------------------------------------------
+# PowerPoint (.pptx)
+# ---------------------------------------------------------------------------
+
+
+def _iter_pptx_shapes(shapes):
+    for shape in shapes:
+        yield shape
+        if getattr(shape, "shape_type", None) == 6 or hasattr(shape, "shapes"):
+            try:
+                for sub in _iter_pptx_shapes(shape.shapes):
+                    yield sub
+            except Exception:
+                pass
+
+
+def _handle_pptx_paragraph(p, masker: Masker, action: str, res: FileResult, col_type: Optional[str] = None) -> None:
+    runs = list(p.runs)
+    if runs:
+        full = "".join(r.text or "" for r in runs)
+    else:
+        full = p.text or ""
+    if not full or not full.strip():
+        return
+    if action == "scan":
+        _scan_text(full, masker, res)
+        return
+    if action == "mask":
+        if col_type and full.strip().lower() not in _EMPTY_MARKERS and not is_token(full.strip()):
+            new_text = masker.mask_cell(full, col_type, res.stats).text
+        else:
+            new_text = masker.mask_text(full, res.stats).text
+            _audit(new_text, masker, res)
+    else:
+        new_text = masker.restore_text(full)
+    if new_text == full:
+        return
+    if runs:
+        runs[0].text = new_text
+        for r in runs[1:]:
+            r.text = ""
+    else:
+        p.text = new_text
+
+
+def _handle_pptx_text_frame(tf, masker: Masker, action: str, res: FileResult, col_type: Optional[str] = None) -> None:
+    if tf is None:
+        return
+    for p in tf.paragraphs:
+        _handle_pptx_paragraph(p, masker, action, res, col_type=col_type)
+
+
+def _handle_pptx_table(table, masker: Masker, action: str, res: FileResult) -> None:
+    rows = list(table.rows)
+    if not rows:
+        return
+    headers = [c.text.strip() for c in rows[0].cells]
+    col_types = [classify_header(hd) for hd in headers]
+    for r_idx, row in enumerate(rows):
+        for c_idx, cell in enumerate(row.cells):
+            ct = col_types[c_idx] if (r_idx > 0 and c_idx < len(col_types)) else None
+            _handle_pptx_text_frame(cell.text_frame, masker, action, res, col_type=ct)
+
+
+def process_pptx(src: str, dst: str, masker: Masker, action: str, res: FileResult) -> None:
+    try:
+        from pptx import Presentation
+    except ImportError as exc:  # pragma: no cover
+        raise RuntimeError(
+            "缺少 python-pptx：请先安装依赖（pip install -r requirements.txt）"
+        ) from exc
+
+    prs = Presentation(src)
+    for slide in prs.slides:
+        for shape in _iter_pptx_shapes(slide.shapes):
+            if getattr(shape, "has_text_frame", False):
+                _handle_pptx_text_frame(shape.text_frame, masker, action, res)
+            if getattr(shape, "has_table", False):
+                _handle_pptx_table(shape.table, masker, action, res)
+        try:
+            if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+                _handle_pptx_text_frame(slide.notes_slide.notes_text_frame, masker, action, res)
+        except Exception:
+            pass
+
+    cp = prs.core_properties
+    for attr in ("author", "last_modified_by", "title", "subject", "comments", "keywords", "category"):
+        value = getattr(cp, attr, None)
+        if not value:
+            continue
+        sval = str(value)
+        if action == "scan":
+            _scan_text(sval, masker, res)
+        elif action == "mask":
+            if attr in _PERSON_ATTRS and sval.strip().lower() not in _GENERIC_AUTHORS and not is_token(sval.strip()):
+                masked = masker.mask_cell(sval, "NAME", res.stats).text
+            else:
+                masked = masker.mask_text(sval, res.stats).text
+            if masked != sval:
+                setattr(cp, attr, masked)
+        else:
+            restored = masker.restore_text(sval)
+            if restored != sval:
+                setattr(cp, attr, restored)
+
+    if action == "scan":
+        return
+    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+    prs.save(dst)
+
+
+# ---------------------------------------------------------------------------
+# PDF
+# ---------------------------------------------------------------------------
+
+
+def extract_pdf_text(src: str) -> Tuple[str, List[str]]:
+    try:
+        from pypdf import PdfReader
+    except ImportError as exc:  # pragma: no cover
+        raise RuntimeError(
+            "缺少 pypdf：请先安装依赖（pip install -r requirements.txt）"
+        ) from exc
+
+    notes: List[str] = []
+    reader = PdfReader(src)
+    if reader.is_encrypted:
+        try:
+            reader.decrypt("")
+        except Exception:
+            notes.append("PDF 已加密，无法读取文字层")
+            return "", notes
+    chunks: List[str] = []
+    for i, page in enumerate(reader.pages, 1):
+        try:
+            page_text = page.extract_text() or ""
+        except Exception:
+            page_text = ""
+        chunks.append(f"===== 第 {i} 页 =====\n{page_text.strip()}\n")
+    text = "\n".join(chunks)
+    if not text.strip():
+        notes.append("PDF 无文字层（可能是扫描件），需先 OCR 才能脱敏")
+    return text, notes
+
+
+def process_pdf(src: str, dst: str, masker: Masker, action: str, res: FileResult) -> None:
+    text, notes = extract_pdf_text(src)
+    res.notes.extend(notes)
+    if not text.strip():
+        return
+    if action == "scan":
+        _scan_text(text, masker, res)
+        return
+    if action == "mask":
+        out = masker.mask_text(text, res.stats).text
+        _audit(out, masker, res)
+    else:
+        out = masker.restore_text(text)
+    write_text(dst, out, "utf-8")
+
+
+# ---------------------------------------------------------------------------
+# 调度
+# ---------------------------------------------------------------------------
+
+
+def output_name(src: str, action: str) -> str:
+    directory, base = os.path.split(src)
+    low = src.lower()
+    if action == "mask":
+        if low.endswith(".pdf"):
+            base = base + ".txt"
+        else:
+            stem, ext = os.path.splitext(base)
+            modern = target_modern_ext(ext)
+            if modern:
+                base = stem + modern
+    return os.path.join(directory, base) if directory else base
+
+
+def extract_all_text(path: str) -> str:
+    """抽取文件的可读文本，用于残留审计、还原校验与测试。"""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in DOCX_EXTS:
+        from docx import Document
+
+        doc = Document(path)
+        chunks = ["".join(r.text for r in p.runs) for p in _all_paragraphs(doc)]
+        try:
+            from docx.oxml.ns import qn
+
+            for part in doc.part.package.iter_parts():
+                element = getattr(part, "element", None)
+                if element is None:
+                    continue
+                for node in element.iter(qn("w:delText")):
+                    if node.text:
+                        chunks.append(node.text)
+        except Exception:
+            pass
+        return "\n".join(chunks)
+    if ext in XLSX_EXTS:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(path, read_only=True, data_only=False)
+        chunks: List[str] = []
+        for ws in wb.worksheets:
+            for row in ws.iter_rows(values_only=True):
+                for v in row:
+                    if v is not None:
+                        chunks.append(str(v))
+        wb.close()
+        return "\n".join(chunks)
+    if ext in PPTX_EXTS:
+        from pptx import Presentation
+
+        prs = Presentation(path)
+        chunks: List[str] = []
+        for slide in prs.slides:
+            for shape in _iter_pptx_shapes(slide.shapes):
+                if getattr(shape, "has_text_frame", False):
+                    for p in shape.text_frame.paragraphs:
+                        t = "".join(r.text or "" for r in p.runs) or (p.text or "")
+                        if t:
+                            chunks.append(t)
+                if getattr(shape, "has_table", False):
+                    for row in shape.table.rows:
+                        for cell in row.cells:
+                            if cell.text:
+                                chunks.append(cell.text)
+            try:
+                if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+                    nt = slide.notes_slide.notes_text_frame.text
+                    if nt:
+                        chunks.append(nt)
+            except Exception:
+                pass
+        return "\n".join(chunks)
+    if ext in LEGACY_OFFICE_EXTS:
+        with tempfile.TemporaryDirectory(prefix="piimask_ext_") as td:
+            modern_path = convert_legacy_office(path, td)
+            return extract_all_text(str(modern_path))
+    if ext in PDF_EXTS:
+        return extract_pdf_text(path)[0]
+    text, _ = read_text(path)
+    return text
+
+
+def process(src: str, dst: str, masker: Masker, action: str, res: FileResult) -> None:
+    ext = os.path.splitext(src)[1].lower()
+    res.fmt = ext.lstrip(".") or "text"
+    if action == "restore":
+        masker.reset_restore_stats()
+    if ext in DOCX_EXTS:
+        process_docx(src, dst, masker, action, res)
+    elif ext in XLSX_EXTS:
+        process_xlsx(src, dst, masker, action, res)
+    elif ext in PPTX_EXTS:
+        process_pptx(src, dst, masker, action, res)
+    elif ext in LEGACY_OFFICE_EXTS:
+        modern_ext = target_modern_ext(ext)
+        with tempfile.TemporaryDirectory(prefix="piimask_conv_") as td:
+            converted = convert_legacy_office(src, td)
+            res.notes.append(f"已自动将 {ext} 转换为 {modern_ext} 处理")
+            if modern_ext == ".docx":
+                process_docx(str(converted), dst, masker, action, res)
+            elif modern_ext == ".xlsx":
+                process_xlsx(str(converted), dst, masker, action, res)
+            elif modern_ext == ".pptx":
+                process_pptx(str(converted), dst, masker, action, res)
+    elif ext in PDF_EXTS:
+        process_pdf(src, dst, masker, action, res)
+    elif ext in CSV_EXTS:
+        process_csv(src, dst, masker, action, res)
+    elif ext in TEXT_EXTS:
+        process_text(src, dst, masker, action, res)
+    else:
+        with open(src, "rb") as fh:
+            head = fh.read(8192)
+        if looks_binary(head):
+            raise RuntimeError(f"不支持的二进制格式：{ext or '(无扩展名)'}")
+        process_text(src, dst, masker, action, res)
+        res.notes.append("未知扩展名，按纯文本处理")
+    if action == "restore":
+        res.restored = int(masker.restore_stats.get("restored", 0))
+        res.missing = int(masker.restore_stats.get("missing", 0))
+        res.missing_tokens = list(masker.restore_stats.get("missing_tokens", []))

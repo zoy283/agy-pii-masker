@@ -1,0 +1,327 @@
+"""脱敏引擎：候选区间收集 -> 优先级调度 -> 占位符替换 / 还原 / 残留审计。"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Iterable, List, Optional, Sequence, Tuple
+
+from . import rules
+from .rules import Span, priority_of
+from .vault import Vault
+
+# 占位符匹配：宽容对待模型可能造成的“变形”（多空格、全角括号、单层方括号、转义反斜杠）
+_OPEN2 = r"(?:\\?\[\s*\\?\[|【|〔|［\s*［)"
+_CLOSE2 = r"(?:\\?\]\s*\\?\]|】|〕|］\s*］)"
+TOKEN_RE = re.compile(
+    _OPEN2 + r"\s*([A-Za-z][A-Za-z0-9]{0,15})\s*[_\-]\s*(\d{1,6})\s*" + _CLOSE2
+)
+# 模型把双层方括号改成单层的兜底
+TOKEN_SINGLE_RE = re.compile(
+    r"(?<![A-Za-z0-9])\[\s*([A-Za-z][A-Za-z0-9]{0,15})\s*[_\-]\s*(\d{1,6})\s*\]"
+)
+
+# 残留审计用的“宽松”规则：不校验校验位，只用于发现“可能没脱干净”的痕迹
+_AUDIT_ALNUM = re.compile(r"(?<![\dA-Za-z])([0-9A-Za-z]{11,19})(?![\dA-Za-z])")
+_AUDIT_EMAIL = re.compile(r"[\w.%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+
+
+def iter_tokens(text: str):
+    """遍历文本中所有占位符（含宽容匹配到的变形写法），保证区间互不重叠。"""
+    double = list(TOKEN_RE.finditer(text))
+    yield from double
+    spans = [(m.start(), m.end()) for m in double]
+    for m in TOKEN_SINGLE_RE.finditer(text):
+        s, e = m.span()
+        if any(s < de and e > ds for ds, de in spans):
+            continue  # 已经在 [[X_1]] 内部，跳过
+        yield m
+
+
+def count_tokens(text: str) -> int:
+    return sum(1 for _ in iter_tokens(text))
+
+
+@dataclass
+class MaskItem:
+    type: str
+    token: str
+    count: int = 1
+
+
+@dataclass
+class MaskResult:
+    text: str
+    items: List[MaskItem] = field(default_factory=list)
+
+    @property
+    def total(self) -> int:
+        return sum(i.count for i in self.items)
+
+
+def resolve_spans(spans: Sequence[Span], text_len: int = 0) -> List[Span]:
+    """按“优先级高 -> 长度长 -> 位置靠前”贪心选择互不重叠的区间。
+
+    用 bytearray 标记已占用位置，避免大量区间时 O(n²) 的插入开销。
+    """
+    if not spans:
+        return []
+    seen = set()
+    uniq: List[Span] = []
+    for s in spans:
+        key = (s[0], s[1], s[2])
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(s)
+    uniq.sort(key=lambda s: (-priority_of(s[2]), -(s[1] - s[0]), s[0]))
+
+    if text_len <= 0:
+        text_len = max(s[1] for s in uniq)
+    occupied = bytearray(text_len)
+    chosen: List[Span] = []
+    for s in uniq:
+        start, end = s[0], s[1]
+        if start < 0 or end > text_len:
+            continue
+        if occupied.find(1, start, end) == -1:
+            occupied[start:end] = b"\x01" * (end - start)
+            chosen.append(s)
+    chosen.sort(key=lambda s: (s[0], s[1]))
+    return chosen
+
+
+class Masker:
+    def __init__(
+        self,
+        vault: Vault,
+        extra_rules: Sequence = (),
+        enabled_types: Optional[Iterable[str]] = None,
+        use_ner: bool = False,
+        audit_ner: bool = True,
+        whitelist: Optional[Iterable[str]] = None,
+    ) -> None:
+        self.vault = vault
+        self.extra_rules = list(extra_rules)
+        self.enabled = set(enabled_types) if enabled_types else None
+        self.use_ner = use_ner
+        self.audit_ner = audit_ner
+        if whitelist is not None:
+            self.whitelist = set(whitelist)
+        else:
+            try:
+                from .whitelist import load_whitelist
+                self.whitelist = load_whitelist()
+            except Exception:
+                self.whitelist = set()
+        self.whitelisted_hits: List[Tuple[str, str]] = []
+        self.restore_stats = {"restored": 0, "missing": 0, "missing_tokens": []}
+
+    def reset_restore_stats(self) -> None:
+        self.restore_stats = {"restored": 0, "missing": 0, "missing_tokens": []}
+
+    # -- 检测 -------------------------------------------------------------
+    def detect(self, text: str, whole_cells: bool = False) -> List[Span]:
+        spans = rules.find_all(text, self.extra_rules, use_ner=self.use_ner)
+        if self.enabled is not None:
+            spans = [s for s in spans if s[2] in self.enabled]
+        # 跳过已经是占位符的片段（幂等）
+        spans = [s for s in spans if not rules.is_token(text[s[0]:s[1]])]
+
+        # 白名单过滤：如果片段匹配白名单，放行并记录放行提示
+        if self.whitelist:
+            kept_spans: List[Span] = []
+            for s in spans:
+                val = text[s[0]:s[1]].strip()
+                if val in self.whitelist:
+                    self.whitelisted_hits.append((s[2], val))
+                else:
+                    kept_spans.append(s)
+            spans = kept_spans
+
+        return resolve_spans(spans, len(text))
+
+    # -- 脱敏 -------------------------------------------------------------
+    def mask_text(self, text: str, stats: Optional[dict] = None) -> MaskResult:
+        spans = self.detect(text)
+        return self._apply(text, spans, stats)
+
+    def mask_cell(self, text: str, type_: str, stats: Optional[dict] = None) -> MaskResult:
+        """整格脱敏：表格里“姓名/身份证”这类列，整格都是隐私。"""
+        if not text:
+            return MaskResult(text="")
+        value = text.strip()
+        if not value or rules.is_token(value):
+            return MaskResult(text=text)
+        if self.whitelist and value in self.whitelist:
+            self.whitelisted_hits.append((type_, value))
+            return MaskResult(text=text)
+        token = self.vault.get_or_create(type_, value, haystack=text)
+        self.vault.bump(token)
+        if stats is not None:
+            stats[type_] = stats.get(type_, 0) + 1
+        lead = text[: len(text) - len(text.lstrip())]
+        trail = text[len(text.rstrip()):]
+        return MaskResult(text=f"{lead}{token}{trail}", items=[MaskItem(type_, token, 1)])
+
+    def _apply(self, text: str, spans: Sequence[Span], stats: Optional[dict]) -> MaskResult:
+        if not spans:
+            return MaskResult(text=text)
+        out: List[str] = []
+        items: List[MaskItem] = []
+        pos = 0
+        for start, end, type_ in spans:
+            if start < pos:
+                continue
+            out.append(text[pos:start])
+            value = text[start:end]
+            token = self.vault.get_or_create(type_, value, haystack=text)
+            self.vault.bump(token)
+            out.append(token)
+            items.append(MaskItem(type_, token, 1))
+            if stats is not None:
+                stats[type_] = stats.get(type_, 0) + 1
+            pos = end
+        out.append(text[pos:])
+        return MaskResult(text="".join(out), items=items)
+
+    def token_for(self, value: str, type_: str, stats: Optional[dict] = None) -> str:
+        """为一段原文分配（或复用）占位符。"""
+        token = self.vault.get_or_create(type_, value, haystack=value)
+        self.vault.bump(token)
+        if stats is not None:
+            stats[type_] = stats.get(type_, 0) + 1
+        return token
+
+    # -- 还原 -------------------------------------------------------------
+    def _restore_regex(self, regex: re.Pattern, text: str, annotate: bool = False) -> str:
+        def _rep(m: re.Match) -> str:
+            type_ = m.group(1).upper()
+            n = int(m.group(2))
+            value = self.vault.value_of_parts(type_, n)
+            if value is None:
+                self.restore_stats["missing"] += 1
+                if len(self.restore_stats["missing_tokens"]) < 20:
+                    self.restore_stats["missing_tokens"].append(m.group(0))
+                return m.group(0)
+            self.restore_stats["restored"] += 1
+            if annotate:
+                canonical = f"[[{type_}_{n}]]"
+                return f"{value}({canonical})"
+            return value
+
+        return regex.sub(_rep, text)
+
+    def restore_text(self, text: str, annotate: bool = False) -> str:
+        # 统一单遍 iter_tokens 替换：
+        # 1) annotate=True 时避免将 value([[TYPE_1]]) 中的 [[TYPE_1]] 二次替换；
+        # 2) annotate=False 时避免未匹配保留的 [[ORG_99]] 被 TOKEN_SINGLE_RE 二次计数为 [ORG_99]；
+        # 3) 同步兼容 [[TYPE_1]]、【TYPE_1】、[TYPE_1] 等容错变形且互不重叠。
+        spans: List[Tuple[int, int, str, int, str]] = []
+        for m in self.iter_tokens(text):
+            spans.append((m.start(), m.end(), m.group(1).upper(), int(m.group(2)), m.group(0)))
+        spans.sort(key=lambda item: item[0])
+        if spans:
+            parts: List[str] = []
+            pos = 0
+            for s, e, type_, n, raw in spans:
+                if s < pos:
+                    continue
+                parts.append(text[pos:s])
+                value = self.vault.value_of_parts(type_, n)
+                if value is None:
+                    self.restore_stats["missing"] += 1
+                    if len(self.restore_stats["missing_tokens"]) < 20:
+                        self.restore_stats["missing_tokens"].append(raw)
+                    parts.append(raw)
+                else:
+                    self.restore_stats["restored"] += 1
+                    if annotate:
+                        canonical = f"[[{type_}_{n}]]"
+                        if text[:s].endswith(f"{value}(") and text[e:].startswith(")"):
+                            parts.append(raw)
+                        else:
+                            parts.append(f"{value}({canonical})")
+                    else:
+                        parts.append(value)
+                pos = e
+            parts.append(text[pos:])
+            out = "".join(parts)
+        else:
+            out = text
+        if hasattr(self.vault, "restore_filenames"):
+            out = self.vault.restore_filenames(out, annotate=annotate)
+        return out
+
+    def has_tokens(self, text: str) -> bool:
+        return TOKEN_RE.search(text) is not None or TOKEN_SINGLE_RE.search(text) is not None
+
+    def iter_tokens(self, text: str):
+        return iter_tokens(text)
+
+    # -- 残留审计 ---------------------------------------------------------
+    def audit(self, text: str) -> List[Tuple[str, str, bool]]:
+        """检查脱敏后的文本里是否还有“像隐私”的片段。
+
+        返回 (类型, 片段, 是否高置信)。高置信 = 通过校验位，或本身就是强特征
+        （手机号 / 邮箱）。低置信只做提示，不阻断流程。
+        """
+        found: List[Tuple[str, str, bool]] = []
+        for m in _AUDIT_ALNUM.finditer(text):
+            s = m.group(1)
+            n = len(s)
+            type_ = None
+            confident = False
+            if n == 18 and s.isdigit():
+                type_ = "IDCARD"
+                confident = rules.id_card_valid(s)
+            elif n == 18 and s.isalnum():
+                type_ = "USCC" if s[0] in "159Y" else "IDCARD"
+                confident = rules.uscc_valid(s.upper())
+            elif n == 11 and s.isdigit() and s[0] == "1" and s[1] in "3456789":
+                type_, confident = "PHONE", True
+            elif 16 <= n <= 19 and s.isdigit():
+                type_ = "BANKCARD"
+                confident = rules.luhn_ok(s)
+            elif n == 15 and s.isdigit():
+                type_ = "IDCARD"
+                confident = rules.id15_valid(s)
+            if type_ is None or (self.enabled is not None and type_ not in self.enabled):
+                continue
+            found.append((type_, s, confident))
+        for m in _AUDIT_EMAIL.finditer(text):
+            if self.enabled is None or "EMAIL" in self.enabled:
+                found.append(("EMAIL", m.group(0), True))
+        return found
+
+    def audit_split(self, text: str) -> Tuple[List[Tuple[str, str]], int]:
+        hits = self.audit(text)
+        confident = [(t, v) for t, v, c in hits if c]
+        suspects = sum(1 for _, _, c in hits if not c)
+        return confident, suspects
+
+    def audit_ner_entities(self, text: str, max_chars: int = 50000) -> List[Tuple[str, str]]:
+        """调用本地 NER 小模型对脱敏后的文本执行二次深度审查。
+
+        返回检测到的疑似残留实体列表 [(类型, 文本), ...]。
+        """
+        if not self.audit_ner or not text:
+            return []
+        try:
+            from .ner import NERDetector
+            det = NERDetector.get_instance()
+            if not det:
+                return []
+            scan_text = text if len(text) <= max_chars else text[:max_chars]
+            spans = det.find_spans(scan_text, min_conf=0.50)
+            hits: List[Tuple[str, str]] = []
+            for s, e, t in spans:
+                val = scan_text[s:e].strip()
+                if not rules.is_token(val) and len(val) >= 2:
+                    if self.whitelist and val in self.whitelist:
+                        continue
+                    if self.enabled is None or t in self.enabled:
+                        hits.append((t, val))
+            return hits
+        except Exception:
+            return []

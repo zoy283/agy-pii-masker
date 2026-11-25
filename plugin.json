@@ -1,0 +1,6 @@
+{
+  "name": "pii-masker",
+  "displayName": "隐私保护 (pii-masker)",
+  "version": "1.0.0",
+  "description": "本地隐私保护与安全物理隔离插件：当文件拖入时自动混淆文件名并深度脱敏，支持全局扁平白名单与全自动无感还原。"
+}

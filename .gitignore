@@ -1,0 +1,27 @@
+# 输出与临时产物
+out/
+.tmp/
+*.log
+hook_debug.log
+
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# 映射库
+vault.json
+*.vault.json
+
+# 本机自定义地名扩展词库（按需本地放置）
+places.json
+
+# 系统与编辑器临时文件
+.DS_Store
+Thumbs.db
+~$*
+
+whitelist.json
+places.json
