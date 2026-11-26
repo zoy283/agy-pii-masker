@@ -17,8 +17,11 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Iterable, List, Optional, Set
+
+from .vault import atomic_replace, file_lock
 
 GLOBAL_PLUGIN_DIR = Path.home() / ".gemini" / "config" / "plugins" / "pii-masker"
 LOCAL_DIR = Path(__file__).resolve().parent.parent
@@ -65,8 +68,16 @@ def save_whitelist(words: Iterable[str], path: Optional[str | Path] = None) -> N
     p = Path(path) if path else get_default_whitelist_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     clean_sorted = sorted({w.strip() for w in words if w and w.strip()})
-    with open(p, "w", encoding="utf-8") as f:
-        json.dump(clean_sorted, f, ensure_ascii=False, indent=2)
+    with file_lock(p):
+        fd, tmp = tempfile.mkstemp(dir=str(p.parent), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(clean_sorted, f, ensure_ascii=False, indent=2)
+            atomic_replace(tmp, p)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
 
 
 def add_word(word: str, path: Optional[str | Path] = None) -> bool:
@@ -74,12 +85,15 @@ def add_word(word: str, path: Optional[str | Path] = None) -> bool:
     w = word.strip()
     if not w:
         return False
-    current = load_whitelist(path)
-    if w in current:
-        return False
-    current.add(w)
-    save_whitelist(current, path)
-    return True
+    p = Path(path) if path else get_default_whitelist_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(p):
+        current = load_whitelist(p)
+        if w in current:
+            return False
+        current.add(w)
+        save_whitelist(current, p)
+        return True
 
 
 def remove_word(word: str, path: Optional[str | Path] = None) -> bool:
@@ -87,9 +101,13 @@ def remove_word(word: str, path: Optional[str | Path] = None) -> bool:
     w = word.strip()
     if not w:
         return False
-    current = load_whitelist(path)
-    if w not in current:
+    p = Path(path) if path else get_default_whitelist_path()
+    if not p.exists():
         return False
-    current.remove(w)
-    save_whitelist(current, path)
-    return True
+    with file_lock(p):
+        current = load_whitelist(p)
+        if w not in current:
+            return False
+        current.remove(w)
+        save_whitelist(current, p)
+        return True

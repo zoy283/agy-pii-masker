@@ -56,10 +56,12 @@ TYPES: dict[str, str] = {
     "PROJECT": "项目名称",
     "DOCNO": "公文文号",
     "PLACE": "地名/行政区划",
+    "CUSTOM": "自定义敏感词",
 }
 
 # 数字越大越优先；重叠时保留高优先级，避免“银行卡号吃掉了身份证号”。
 PRIORITY: dict[str, int] = {
+    "CUSTOM": 105,
     "SECRET": 100,
     "IDCARD": 95,
     "USCC": 90,

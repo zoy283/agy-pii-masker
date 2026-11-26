@@ -18,6 +18,7 @@ import json
 import os
 import re
 from functools import lru_cache
+from pathlib import Path
 from typing import Dict, List, Set, Tuple
 
 CJK = "\u3400-\u4dbf\u4e00-\u9fff"
@@ -27,6 +28,9 @@ _BucketIndex = Dict[str, Tuple[Tuple[int, ...], Set[str]]]
 _DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "places_data.json")
 _EXTRA_FILE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "places.json"
+)
+_PLUGIN_EXTRA_FILE = str(
+    Path.home() / ".gemini" / "config" / "plugins" / "pii-masker" / "places.json"
 )
 
 # --- 村镇后缀规则 -----------------------------------------------------------
@@ -73,20 +77,30 @@ def _generic_ok(match: "re.Match") -> bool:
 
 def _load_terms() -> Set[str]:
     terms: Set[str] = set()
-    if os.path.exists(_DATA_FILE):
+    candidate_files = [_DATA_FILE, _EXTRA_FILE, _PLUGIN_EXTRA_FILE]
+    env_places = os.environ.get("PII_MASKER_PLACES_PATH", "").strip()
+    if env_places:
+        candidate_files.append(env_places)
+
+    seen_paths: Set[str] = set()
+    for fpath in candidate_files:
+        if not fpath:
+            continue
+        norm = os.path.normcase(os.path.abspath(fpath))
+        if norm in seen_paths:
+            continue
+        seen_paths.add(norm)
+        if not os.path.isfile(fpath):
+            continue
         try:
-            with open(_DATA_FILE, "r", encoding="utf-8") as fh:
-                for item in json.load(fh):
-                    if isinstance(item, str) and 2 <= len(item) <= 16:
-                        terms.add(item)
-        except Exception:
-            pass
-    if os.path.exists(_EXTRA_FILE):
-        try:
-            with open(_EXTRA_FILE, "r", encoding="utf-8") as fh:
-                for item in json.load(fh):
-                    if isinstance(item, str) and 2 <= len(item) <= 16:
-                        terms.add(item)
+            with open(fpath, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, list):
+                for item in data:
+                    if isinstance(item, str):
+                        val = item.strip()
+                        if 2 <= len(val) <= 16:
+                            terms.add(val)
         except Exception:
             pass
     return terms

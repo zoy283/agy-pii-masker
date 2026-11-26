@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import rules
 from .rules import Span, priority_of
@@ -91,6 +91,55 @@ def resolve_spans(spans: Sequence[Span], text_len: int = 0) -> List[Span]:
     return chosen
 
 
+def _find_literal_bucket(text: str, term_to_type: Dict[str, str]) -> List[Span]:
+    """按首字分桶的最长匹配字面量扫描，自动避开文本中已有的占位符区间。"""
+    if not text or not term_to_type:
+        return []
+
+    raw: Dict[str, set[str]] = {}
+    for term in term_to_type:
+        if not term or rules.is_token(term):
+            continue
+        raw.setdefault(term[0], set()).add(term)
+    if not raw:
+        return []
+
+    index: Dict[str, Tuple[Tuple[int, ...], set[str]]] = {}
+    for ch, words in raw.items():
+        index[ch] = (tuple(sorted({len(w) for w in words}, reverse=True)), words)
+
+    n = len(text)
+    protected = bytearray(n)
+    for m in iter_tokens(text):
+        s, e = m.span()
+        if 0 <= s < e <= n:
+            protected[s:e] = b"\x01" * (e - s)
+
+    out: List[Span] = []
+    i = 0
+    while i < n:
+        if protected[i]:
+            i += 1
+            continue
+        bucket = index.get(text[i])
+        if bucket is not None:
+            lengths, words = bucket
+            matched = 0
+            for length in lengths:
+                end = i + length
+                if end <= n and protected.find(1, i, end) == -1:
+                    sub = text[i:end]
+                    if sub in words:
+                        out.append((i, end, term_to_type[sub]))
+                        matched = length
+                        break
+            if matched:
+                i += matched
+                continue
+        i += 1
+    return out
+
+
 class Masker:
     def __init__(
         self,
@@ -100,6 +149,8 @@ class Masker:
         use_ner: bool = False,
         audit_ner: bool = True,
         whitelist: Optional[Iterable[str]] = None,
+        blacklist: Optional[Iterable[str]] = None,
+        use_vault_terms: bool = False,
     ) -> None:
         self.vault = vault
         self.extra_rules = list(extra_rules)
@@ -107,33 +158,73 @@ class Masker:
         self.use_ner = use_ner
         self.audit_ner = audit_ner
         if whitelist is not None:
-            self.whitelist = set(whitelist)
+            self.whitelist = {str(w).strip() for w in whitelist if str(w).strip()}
         else:
             try:
                 from .whitelist import load_whitelist
                 self.whitelist = load_whitelist()
             except Exception:
                 self.whitelist = set()
+        self.blacklist: set[str] = (
+            {str(w).strip() for w in blacklist if str(w).strip()}
+            if blacklist is not None
+            else set()
+        )
+        self.use_vault_terms: bool = bool(use_vault_terms)
         self.whitelisted_hits: List[Tuple[str, str]] = []
         self.restore_stats = {"restored": 0, "missing": 0, "missing_tokens": []}
 
     def reset_restore_stats(self) -> None:
         self.restore_stats = {"restored": 0, "missing": 0, "missing_tokens": []}
 
+    def _vault_term_map(self) -> Dict[str, str]:
+        if not self.use_vault_terms or not getattr(self.vault, "entries", None):
+            return {}
+        term_map: Dict[str, str] = {}
+        for entry in self.vault.entries:
+            val = str(entry.get("value") or "").strip()
+            ent_type = str(entry.get("type") or "").strip().upper()
+            if not ent_type or len(val) < 2 or rules.is_token(val):
+                continue
+            if val in self.blacklist:
+                continue
+            if val in self.whitelist:
+                continue
+            term_map.setdefault(val, ent_type)
+        return term_map
+
     # -- 检测 -------------------------------------------------------------
     def detect(self, text: str, whole_cells: bool = False) -> List[Span]:
         spans = rules.find_all(text, self.extra_rules, use_ner=self.use_ner)
+
+        if self.blacklist:
+            bl_map = {w: "CUSTOM" for w in self.blacklist}
+            spans.extend(_find_literal_bucket(text, bl_map))
+
+        if self.use_vault_terms:
+            v_map = self._vault_term_map()
+            if v_map:
+                rewritten: List[Span] = []
+                for s, e, t in spans:
+                    if t != "CUSTOM":
+                        sub = text[s:e]
+                        if sub in v_map:
+                            t = v_map[sub]
+                    rewritten.append((s, e, t))
+                spans = rewritten
+                spans.extend(_find_literal_bucket(text, v_map))
+
         if self.enabled is not None:
             spans = [s for s in spans if s[2] in self.enabled]
         # 跳过已经是占位符的片段（幂等）
         spans = [s for s in spans if not rules.is_token(text[s[0]:s[1]])]
 
-        # 白名单过滤：如果片段匹配白名单，放行并记录放行提示
+        # 白名单过滤（黑名单优先级高于白名单）：如果片段匹配白名单且不在黑名单中，放行并记录
         if self.whitelist:
             kept_spans: List[Span] = []
             for s in spans:
                 val = text[s[0]:s[1]].strip()
-                if val in self.whitelist:
+                if val in self.whitelist and val not in self.blacklist:
                     self.whitelisted_hits.append((s[2], val))
                 else:
                     kept_spans.append(s)
@@ -153,16 +244,25 @@ class Masker:
         value = text.strip()
         if not value or rules.is_token(value):
             return MaskResult(text=text)
-        if self.whitelist and value in self.whitelist:
+        if self.whitelist and value in self.whitelist and value not in self.blacklist:
             self.whitelisted_hits.append((type_, value))
             return MaskResult(text=text)
-        token = self.vault.get_or_create(type_, value, haystack=text)
+
+        effective_type = type_
+        if self.blacklist and value in self.blacklist:
+            effective_type = "CUSTOM"
+        elif self.use_vault_terms:
+            v_map = self._vault_term_map()
+            if value in v_map:
+                effective_type = v_map[value]
+
+        token = self.vault.get_or_create(effective_type, value, haystack=text)
         self.vault.bump(token)
         if stats is not None:
-            stats[type_] = stats.get(type_, 0) + 1
+            stats[effective_type] = stats.get(effective_type, 0) + 1
         lead = text[: len(text) - len(text.lstrip())]
         trail = text[len(text.rstrip()):]
-        return MaskResult(text=f"{lead}{token}{trail}", items=[MaskItem(type_, token, 1)])
+        return MaskResult(text=f"{lead}{token}{trail}", items=[MaskItem(effective_type, token, 1)])
 
     def _apply(self, text: str, spans: Sequence[Span], stats: Optional[dict]) -> MaskResult:
         if not spans:
@@ -318,6 +418,8 @@ class Masker:
             for s, e, t in spans:
                 val = scan_text[s:e].strip()
                 if not rules.is_token(val) and len(val) >= 2:
+                    if self.blacklist and val in self.blacklist:
+                        continue
                     if self.whitelist and val in self.whitelist:
                         continue
                     if self.enabled is None or t in self.enabled:

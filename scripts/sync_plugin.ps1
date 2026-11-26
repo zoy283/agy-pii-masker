@@ -45,7 +45,7 @@ if (-not $DryRun -and -not (Test-Path -LiteralPath $TargetDir)) {
     New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
 }
 
-# 1. 使用 robocopy 同步有效插件文件（排除开发/测试目录及 whitelist.json）
+# 1. 使用 robocopy 同步有效插件文件（排除开发/测试目录及 whitelist.json / blacklist.json / places.json）
 $excludeDirs = @(
     ".tmp",
     "out",
@@ -53,6 +53,8 @@ $excludeDirs = @(
     "tests",
     "__pycache__",
     ".venv",
+    ".venv-desktop",
+    ".desktop_data",
     "venv",
     ".git"
 )
@@ -61,7 +63,9 @@ $excludeFiles = @(
     "hook_debug.log",
     "REFACTOR_PLAN.md",
     "whitelist.json",
+    "blacklist.json",
     "places.json",
+    "desktop_state.json",
     "*.pyc",
     "*.pyo"
 )
@@ -91,7 +95,7 @@ if ($rc -ge 8) {
 }
 Write-Host "[sync_plugin] 主体文件同步完成 (robocopy exit=$rc)"
 
-# 2. 保护目标目录已有 whitelist.json（仅当目标不存在时复制默认版）
+# 2. 保护目标目录已有 whitelist.json 与 blacklist.json（仅当目标不存在时复制默认版；places.json 严格只读不覆盖不删除）
 $srcWhitelist = Join-Path $SourceDir "whitelist.json"
 $dstWhitelist = Join-Path $TargetDir "whitelist.json"
 if (Test-Path -LiteralPath $dstWhitelist) {
@@ -102,6 +106,19 @@ if (Test-Path -LiteralPath $dstWhitelist) {
     } else {
         Copy-Item -LiteralPath $srcWhitelist -Destination $dstWhitelist -Force
         Write-Host "[sync_plugin] 目标缺少 whitelist.json，已初始化复制默认版" -ForegroundColor Cyan
+    }
+}
+
+$srcBlacklist = Join-Path $SourceDir "blacklist.json"
+$dstBlacklist = Join-Path $TargetDir "blacklist.json"
+if (Test-Path -LiteralPath $dstBlacklist) {
+    Write-Host "[sync_plugin] 已保留目标目录现有 blacklist.json（未覆盖）" -ForegroundColor Green
+} elseif (Test-Path -LiteralPath $srcBlacklist) {
+    if ($DryRun) {
+        Write-Host "[sync_plugin] [DryRun] 目标缺少 blacklist.json，将复制默认版"
+    } else {
+        Copy-Item -LiteralPath $srcBlacklist -Destination $dstBlacklist -Force
+        Write-Host "[sync_plugin] 目标缺少 blacklist.json，已初始化复制默认版" -ForegroundColor Cyan
     }
 }
 

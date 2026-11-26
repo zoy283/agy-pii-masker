@@ -83,8 +83,8 @@ if (-not (Test-Path $Target)) {
 }
 
 & robocopy $Src $Target /E /R:2 /W:1 /NP /NFL /NDL `
-    /XD ".tmp" "out" "samples" "tests" "__pycache__" ".venv" "venv" ".git" `
-    /XF "hook_debug.log" "REFACTOR_PLAN.md" "whitelist.json" "places.json" "install.bat" "install.sh" "install.ps1" "*.pyc" "*.pyo" | Out-Null
+    /XD ".tmp" "out" "samples" "tests" "__pycache__" ".venv" ".venv-desktop" ".desktop_data" "venv" ".git" `
+    /XF "hook_debug.log" "REFACTOR_PLAN.md" "whitelist.json" "blacklist.json" "places.json" "desktop_state.json" "install.bat" "install.sh" "install.ps1" "*.pyc" "*.pyo" | Out-Null
 
 if ($LASTEXITCODE -ge 8) {
     Write-Host "[错误] 文件同步失败，robocopy 退出码：$LASTEXITCODE"
@@ -95,6 +95,12 @@ $TargetWhitelist = Join-Path $Target "whitelist.json"
 $SrcWhitelist = Join-Path $Src "whitelist.json"
 if (-not (Test-Path $TargetWhitelist) -and (Test-Path $SrcWhitelist)) {
     Copy-Item -Path $SrcWhitelist -Destination $TargetWhitelist -Force
+}
+
+$TargetBlacklist = Join-Path $Target "blacklist.json"
+$SrcBlacklist = Join-Path $Src "blacklist.json"
+if (-not (Test-Path $TargetBlacklist) -and (Test-Path $SrcBlacklist)) {
+    Copy-Item -Path $SrcBlacklist -Destination $TargetBlacklist -Force
 }
 
 Write-Host "[3/4] 正在创建独立虚拟环境并安装依赖（首次可能需要 1~2 分钟）..."

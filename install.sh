@@ -31,8 +31,8 @@ mkdir -p "$TARGET"
 python3 - "$SRC" "$TARGET" <<'PY'
 import os, shutil, sys
 src, dst = sys.argv[1], sys.argv[2]
-exclude_dirs = {".tmp", "out", "samples", "tests", "__pycache__", ".venv", "venv", ".git"}
-exclude_files = {"hook_debug.log", "REFACTOR_PLAN.md", "whitelist.json", "places.json", "install.bat", "install.sh"}
+exclude_dirs = {".tmp", "out", "samples", "tests", "__pycache__", ".venv", ".venv-desktop", ".desktop_data", "venv", ".git"}
+exclude_files = {"hook_debug.log", "REFACTOR_PLAN.md", "whitelist.json", "blacklist.json", "places.json", "desktop_state.json", "install.bat", "install.sh"}
 
 for root, dirs, files in os.walk(src):
     dirs[:] = [d for d in dirs if d not in exclude_dirs]
@@ -44,10 +44,11 @@ for root, dirs, files in os.walk(src):
             continue
         shutil.copy2(os.path.join(root, fn), os.path.join(out_dir, fn))
 
-wl_src = os.path.join(src, "whitelist.json")
-wl_dst = os.path.join(dst, "whitelist.json")
-if os.path.isfile(wl_src) and not os.path.exists(wl_dst):
-    shutil.copy2(wl_src, wl_dst)
+for cfg_name in ("whitelist.json", "blacklist.json"):
+    cfg_src = os.path.join(src, cfg_name)
+    cfg_dst = os.path.join(dst, cfg_name)
+    if os.path.isfile(cfg_src) and not os.path.exists(cfg_dst):
+        shutil.copy2(cfg_src, cfg_dst)
 PY
 
 echo "[3/4] 正在创建独立虚拟环境并安装依赖..."
