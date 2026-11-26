@@ -16,6 +16,11 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from desktop.clipboard import (
+    ClipboardMonitor,
+    copy_files_to_clipboard,
+    get_clipboard_text,
+)
 from piimask.service import PrivacyService
 
 INDEX_HTML_PATH = Path(__file__).resolve().parent / "ui" / "index.html"
@@ -393,7 +398,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     service.startup_cleanup()
     init_state = service.get_state()
 
-    bridge = DesktopBridge(service)
+    bridge = DesktopBridge(
+        service,
+        copy_files_fn=copy_files_to_clipboard,
+        get_text_fn=get_clipboard_text,
+    )
     width, height = 420, 760
     pos_x, pos_y = _compute_window_position(width, height)
     html_content = INDEX_HTML_PATH.read_text(encoding="utf-8")
@@ -420,6 +429,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         raise RuntimeError("创建桌面窗口失败")
     bridge._set_window(window)
 
+    monitor = ClipboardMonitor(
+        service,
+        on_restored=lambda payload: _push_ui_event(window, "clipboard-restored", payload),
+        auto_overwrite=bool(init_state.get("autoOverwrite", False)),
+    )
+    bridge._set_clipboard_handlers(set_text_fn=monitor.write_text_safely)
+    bridge._on_options_changed = lambda opts: monitor.set_auto_overwrite(
+        bool(opts.get("autoOverwrite", False))
+    )
+
+    def _on_closed() -> None:
+        monitor.stop()
+
+    window.events.closed += _on_closed
+
     smoke_result: Dict[str, Any] = {"ok": False}
 
     def _on_start(win: Any) -> None:
@@ -434,6 +458,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         _bind_drop_handlers(win, bridge)
         if not args.smoke_test:
+            monitor.start()
             return
 
         try:
