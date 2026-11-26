@@ -21,6 +21,7 @@ from desktop.clipboard import (
     copy_files_to_clipboard,
     get_clipboard_text,
 )
+from desktop.watcher import DownloadsWatcher
 from piimask.service import PrivacyService
 
 INDEX_HTML_PATH = Path(__file__).resolve().parent / "ui" / "index.html"
@@ -434,6 +435,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         on_restored=lambda payload: _push_ui_event(window, "clipboard-restored", payload),
         auto_overwrite=bool(init_state.get("autoOverwrite", False)),
     )
+    watcher = DownloadsWatcher(
+        service,
+        on_restored=lambda item: _push_ui_event(window, "auto-restored", item),
+    )
     bridge._set_clipboard_handlers(set_text_fn=monitor.write_text_safely)
     bridge._on_options_changed = lambda opts: monitor.set_auto_overwrite(
         bool(opts.get("autoOverwrite", False))
@@ -441,6 +446,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     def _on_closed() -> None:
         monitor.stop()
+        watcher.stop()
 
     window.events.closed += _on_closed
 
@@ -459,6 +465,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         _bind_drop_handlers(win, bridge)
         if not args.smoke_test:
             monitor.start()
+            watcher.start()
             return
 
         try:
