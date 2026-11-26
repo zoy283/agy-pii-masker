@@ -1,0 +1,6 @@
+# 桌面小窗外壳独立轻量依赖（要求 Python 3.10+）
+pywebview>=5.0
+watchdog>=4.0
+
+# Linux 桌面端按需安装原生 WebView 绑定（GTK / Qt 二选一，此处默认 GTK 绑定）
+pywebview[gtk]>=5.0; sys_platform == "linux"
