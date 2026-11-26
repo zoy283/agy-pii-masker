@@ -1,0 +1,1901 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';"
+  />
+  <title>隐私保护 · 桌面工作台</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg-primary: #ffffff;
+      --bg-secondary: #f6f7f9;
+      --bg-tertiary: #eef0f4;
+      --bg-info: rgba(37, 99, 235, 0.1);
+      --bg-success: rgba(16, 185, 129, 0.12);
+      --bg-warning: rgba(245, 158, 11, 0.14);
+      --bg-danger: rgba(239, 68, 68, 0.12);
+
+      --text-primary: #18181b;
+      --text-secondary: #52525b;
+      --text-tertiary: #71717a;
+      --text-info: #2563eb;
+      --text-success: #059669;
+      --text-warning: #b45309;
+      --text-danger: #dc2626;
+
+      --border-primary: #e4e4e7;
+      --border-secondary: #d4d4d8;
+      --border-info: #3b82f6;
+      --border-success: #10b981;
+      --border-warning: #f59e0b;
+      --border-danger: #ef4444;
+
+      --ui-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --ui-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --radius: 10px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg-primary: #141416;
+        --bg-secondary: #1c1d21;
+        --bg-tertiary: #25272d;
+        --bg-info: rgba(59, 130, 246, 0.16);
+        --bg-success: rgba(16, 185, 129, 0.16);
+        --bg-warning: rgba(245, 158, 11, 0.16);
+        --bg-danger: rgba(239, 68, 68, 0.18);
+
+        --text-primary: #f4f4f5;
+        --text-secondary: #a1a1aa;
+        --text-tertiary: #71717a;
+        --text-info: #60a5fa;
+        --text-success: #34d399;
+        --text-warning: #fbbf24;
+        --text-danger: #f87171;
+
+        --border-primary: #2a2c32;
+        --border-secondary: #383b44;
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      height: 100%;
+    }
+
+    body {
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-family: var(--ui-font-sans);
+      font-size: 12px;
+      line-height: 1.45;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    /* Top Bar */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border-primary);
+      background: var(--bg-secondary);
+      flex-shrink: 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      font-size: 12.5px;
+      min-width: 0;
+      white-space: nowrap;
+    }
+
+    .brand-icon {
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      background: var(--bg-info);
+      color: var(--text-info);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .btn-top {
+      border: 1px solid var(--border-secondary);
+      background: var(--bg-primary);
+      color: var(--text-secondary);
+      font-size: 10.5px;
+      padding: 3px 7px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+    }
+
+    .btn-top:hover {
+      border-color: var(--border-info);
+      color: var(--text-info);
+    }
+
+    .btn-top.active {
+      background: var(--bg-info);
+      border-color: var(--border-info);
+      color: var(--text-info);
+      font-weight: 600;
+    }
+
+    .btn-top.active-success {
+      background: var(--bg-success);
+      border-color: var(--border-success);
+      color: var(--text-success);
+      font-weight: 600;
+    }
+
+    .btn-top:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    /* Main Scrollable Body */
+    .workspace {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    /* Lists Drawer */
+    .lists-panel {
+      border: 1px solid var(--border-primary);
+      border-radius: var(--radius);
+      background: var(--bg-secondary);
+      padding: 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .lists-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+
+    .lists-hint {
+      font-size: 10.5px;
+      color: var(--text-tertiary);
+    }
+
+    .list-block {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding: 7px;
+      border-radius: 8px;
+      background: var(--bg-primary);
+      border: 1px solid var(--border-primary);
+    }
+
+    .list-block-title {
+      font-size: 11px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .list-block-title.bl {
+      color: var(--text-danger);
+    }
+
+    .list-block-title.wl {
+      color: var(--text-success);
+    }
+
+    .tag-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .word-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10.5px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-primary);
+      color: var(--text-primary);
+    }
+
+    .word-tag button {
+      border: none;
+      background: transparent;
+      color: var(--text-tertiary);
+      cursor: pointer;
+      font-size: 11px;
+      line-height: 1;
+    }
+
+    .word-tag button:hover {
+      color: var(--text-danger);
+    }
+
+    .word-form {
+      display: flex;
+      gap: 5px;
+    }
+
+    .word-input {
+      flex: 1;
+      min-width: 0;
+      border: 1px solid var(--border-secondary);
+      border-radius: 6px;
+      background: var(--bg-secondary);
+      color: var(--text-primary);
+      font-size: 11px;
+      padding: 4px 7px;
+      outline: none;
+    }
+
+    .word-input:focus {
+      border-color: var(--border-info);
+    }
+
+    /* Drop Zones */
+    .dropzone {
+      border: 1.5px dashed var(--border-secondary);
+      border-radius: var(--radius);
+      background: var(--bg-secondary);
+      padding: 13px 10px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+    }
+
+    .dropzone:hover {
+      border-color: var(--border-info);
+      background: var(--bg-tertiary);
+    }
+
+    .dropzone.dragover {
+      border-color: var(--border-info);
+      background: var(--bg-info);
+      transform: scale(0.992);
+    }
+
+    .dropzone-restore:hover,
+    .dropzone-restore.dragover {
+      border-color: var(--border-success);
+    }
+
+    .dropzone-restore.dragover {
+      background: var(--bg-success);
+    }
+
+    .dropzone-icon {
+      width: 26px;
+      height: 26px;
+      margin: 0 auto 5px;
+      border-radius: 7px;
+      background: var(--bg-info);
+      color: var(--text-info);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .dropzone-restore .dropzone-icon {
+      background: var(--bg-success);
+      color: var(--text-success);
+    }
+
+    .dropzone-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .dropzone-sub {
+      margin-top: 2px;
+      font-size: 10.5px;
+      color: var(--text-secondary);
+    }
+
+    /* Progress & Toast */
+    .progress-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 9px;
+      border-radius: 8px;
+      background: var(--bg-info);
+      color: var(--text-info);
+      font-size: 11px;
+    }
+
+    .progress-bar.restore {
+      background: var(--bg-success);
+      color: var(--text-success);
+    }
+
+    .spinner {
+      width: 11px;
+      height: 11px;
+      border: 1.5px solid currentColor;
+      border-top-color: transparent;
+      border-radius: 50%;
+      flex-shrink: 0;
+      animation: spin 0.75s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .toast {
+      display: none;
+      padding: 6px 9px;
+      border-radius: 8px;
+      font-size: 11px;
+      background: var(--bg-success);
+      color: var(--text-success);
+      border: 1px solid var(--border-success);
+      word-break: break-word;
+    }
+
+    .toast.warning {
+      background: var(--bg-warning);
+      color: var(--text-warning);
+      border-color: var(--border-warning);
+    }
+
+    .toast.error {
+      background: var(--bg-danger);
+      color: var(--text-danger);
+      border-color: var(--border-danger);
+    }
+
+    .toast.info {
+      background: var(--bg-info);
+      color: var(--text-info);
+      border-color: var(--border-info);
+    }
+
+    .toast.show {
+      display: block;
+    }
+
+    /* Section Card & Unified File Lists */
+    .section {
+      border: 1px solid var(--border-primary);
+      border-radius: var(--radius);
+      background: var(--bg-secondary);
+      overflow: hidden;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .btn-ghost {
+      border: none;
+      background: transparent;
+      color: var(--text-tertiary);
+      font-size: 10.5px;
+      cursor: pointer;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+
+    .btn-ghost:hover {
+      color: var(--text-primary);
+      background: var(--bg-tertiary);
+    }
+
+    .file-list {
+      border-top: 1px solid var(--border-primary);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .empty-tip {
+      padding: 8px 9px;
+      font-size: 10.5px;
+      color: var(--text-tertiary);
+    }
+
+    .file-entry {
+      border-bottom: 1px solid var(--border-primary);
+    }
+
+    .file-entry:last-child {
+      border-bottom: none;
+    }
+
+    .file-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 9px;
+    }
+
+    .file-main {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .file-names {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      min-width: 0;
+    }
+
+    .orig-name {
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 44%;
+    }
+
+    .arrow {
+      color: var(--text-tertiary);
+      flex-shrink: 0;
+    }
+
+    .file-link-btn {
+      border: none;
+      font-family: var(--ui-font-mono);
+      font-size: 10.5px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 56%;
+      text-align: left;
+    }
+
+    .file-link-btn.masked {
+      color: var(--text-info);
+      background: var(--bg-info);
+    }
+
+    .file-link-btn.restored {
+      color: var(--text-success);
+      background: var(--bg-success);
+    }
+
+    .file-link-btn:hover {
+      text-decoration: underline;
+    }
+
+    .file-meta {
+      margin-top: 2px;
+      font-size: 10px;
+      color: var(--text-tertiary);
+    }
+
+    .file-meta .ok { color: var(--text-success); }
+    .file-meta .warn { color: var(--text-warning); }
+
+    .item-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .btn-chip {
+      border: 1px solid var(--border-secondary);
+      background: var(--bg-primary);
+      color: var(--text-secondary);
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .btn-chip:hover {
+      border-color: var(--border-info);
+      color: var(--text-info);
+    }
+
+    .btn-chip.accent {
+      border-color: var(--border-warning);
+      background: var(--bg-warning);
+      color: var(--text-warning);
+      font-weight: 500;
+    }
+
+    .btn-chip:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .source-badge {
+      font-size: 9.5px;
+      padding: 0 4px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      border: 1px solid var(--border-primary);
+      background: var(--bg-primary);
+      color: var(--text-secondary);
+    }
+
+    .source-badge.auto {
+      background: var(--bg-info);
+      color: var(--text-info);
+      border-color: transparent;
+    }
+
+    .source-badge.manual {
+      background: var(--bg-success);
+      color: var(--text-success);
+      border-color: transparent;
+    }
+
+    /* NER Review Bar */
+    .ner-review {
+      border-top: 1px dashed var(--border-warning);
+      background: var(--bg-warning);
+      padding: 6px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .ner-review-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    .ner-review-title {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--text-warning);
+    }
+
+    .ner-alert-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .ner-alert-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: 6px;
+      background: var(--bg-primary);
+      border: 1px solid var(--border-primary);
+    }
+
+    .ner-alert-info {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      flex: 1;
+      font-size: 10.5px;
+    }
+
+    .ner-type-tag {
+      font-size: 10px;
+      color: var(--text-warning);
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    .ner-val {
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      user-select: text;
+    }
+
+    /* Lower Zone: Adaptive Plaintext Reader */
+    .reader-dock {
+      border-top: 1px solid var(--border-primary);
+      background: var(--bg-secondary);
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .reader-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 10px;
+      cursor: pointer;
+    }
+
+    .reader-status {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+
+    .reader-status strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .reader-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--text-tertiary);
+      flex-shrink: 0;
+    }
+
+    .reader-dot.active {
+      background: var(--text-success);
+    }
+
+    .reader-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .reader-body {
+      border-top: 1px solid var(--border-primary);
+      background: var(--bg-primary);
+      padding: 10px 12px;
+      max-height: 60vh;
+      overflow-y: auto;
+      user-select: text;
+      -webkit-user-select: text;
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+
+    .reader-body h1, .reader-body h2, .reader-body h3, .reader-body h4 {
+      margin: 8px 0 4px;
+      font-weight: 600;
+      line-height: 1.35;
+    }
+    .reader-body h1 { font-size: 14.5px; }
+    .reader-body h2 { font-size: 13.5px; }
+    .reader-body h3 { font-size: 12.5px; }
+    .reader-body p { margin: 4px 0; }
+    .reader-body ul, .reader-body ol { margin: 4px 0 4px 18px; }
+    .reader-body li { margin: 2px 0; }
+    .reader-body blockquote {
+      margin: 5px 0;
+      padding: 3px 8px;
+      border-left: 3px solid var(--border-info);
+      background: var(--bg-secondary);
+      color: var(--text-secondary);
+    }
+    .reader-body pre {
+      margin: 6px 0;
+      padding: 7px 9px;
+      border-radius: 6px;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-primary);
+      font-family: var(--ui-font-mono);
+      font-size: 11px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+    }
+    .reader-body code {
+      font-family: var(--ui-font-mono);
+      font-size: 11px;
+      background: var(--bg-secondary);
+      padding: 1px 4px;
+      border-radius: 4px;
+    }
+    .reader-body pre code {
+      background: transparent;
+      padding: 0;
+    }
+    .reader-body hr {
+      border: none;
+      border-top: 1px solid var(--border-primary);
+      margin: 8px 0;
+    }
+    .reader-body a {
+      color: var(--text-info);
+      text-decoration: underline;
+      cursor: pointer;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        </svg>
+      </span>
+      <span>隐私保护</span>
+    </div>
+    <div class="top-actions">
+      <button id="btnOnTop" class="btn-top active" type="button" title="切换窗口始终置顶">置顶</button>
+      <button id="btnAutoOverwrite" class="btn-top" type="button" title="开启后，剪贴板命中含已知占位符的 AI 回复时自动覆写为明文">自动覆写</button>
+      <button id="btnMaskClipboard" class="btn-top" type="button" title="将当前剪贴板中的文本就地脱敏并写回剪贴板">脱敏剪贴板</button>
+      <button id="btnListsToggle" class="btn-top" type="button" title="管理全局黑名单（强制脱敏）与白名单（永不脱敏）">黑白名单</button>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="workspace">
+    <!-- Collapsible Blacklist / Whitelist Manager -->
+    <section id="listsPanel" class="lists-panel hidden" aria-label="黑白名单管理">
+      <div class="lists-head">
+        <span>黑白名单管理</span>
+        <button id="btnListsClose" class="btn-ghost" type="button">关闭</button>
+      </div>
+      <div class="lists-hint">同一词条同时命中黑白名单或地名库时，黑名单优先。</div>
+
+      <div class="list-block">
+        <div class="list-block-title bl">
+          <span>黑名单 · 强制脱敏（[[CUSTOM_N]]）</span>
+          <span id="blCount">0</span>
+        </div>
+        <div id="blTags" class="tag-wrap"></div>
+        <form id="blForm" class="word-form">
+          <input id="blInput" class="word-input" type="text" placeholder="添加强制脱敏词条…" />
+          <button class="btn-chip" type="submit">添加</button>
+        </form>
+      </div>
+
+      <div class="list-block">
+        <div class="list-block-title wl">
+          <span>白名单 · 永不脱敏</span>
+          <span id="wlCount">0</span>
+        </div>
+        <div id="wlTags" class="tag-wrap"></div>
+        <form id="wlForm" class="word-form">
+          <input id="wlInput" class="word-input" type="text" placeholder="添加永不脱敏词条…" />
+          <button class="btn-chip" type="submit">添加</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- Upper Zone: Mask (To Cloud) -->
+    <div id="maskDrop" class="dropzone" role="button" tabindex="0">
+      <div class="dropzone-icon" aria-hidden="true">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="17 8 12 3 7 8"/>
+          <line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
+      </div>
+      <div class="dropzone-title">拖入原件脱敏（去云端）</div>
+      <div class="dropzone-sub">点击选择或直接拖入，脱敏后自动复制文件</div>
+    </div>
+
+    <div id="maskProgress" class="progress-bar hidden" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="maskProgressText">正在本地脱敏…</span>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <!-- Masked Files List -->
+    <section id="maskedSection" class="section">
+      <div class="section-head">
+        <span>已脱敏文件 (<span id="maskedCount">0</span>)</span>
+        <button id="btnClearMasked" class="btn-ghost hidden" type="button">清空列表</button>
+      </div>
+      <div id="maskedList" class="file-list"></div>
+    </section>
+
+    <!-- Middle Zone: File Restore (Back to Local) -->
+    <div id="restoreDrop" class="dropzone dropzone-restore" role="button" tabindex="0">
+      <div class="dropzone-icon" aria-hidden="true">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="1 4 1 10 7 10"/>
+          <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+        </svg>
+      </div>
+      <div class="dropzone-title">拖入文件还原（回本地）</div>
+      <div class="dropzone-sub">还原至 restored/，同时自动嗅探下载目录</div>
+    </div>
+
+    <div id="restoreProgress" class="progress-bar restore hidden" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="restoreProgressText">正在还原…</span>
+    </div>
+
+    <!-- Restored Files List -->
+    <section id="restoredSection" class="section">
+      <div class="section-head">
+        <span>已还原文件 (<span id="restoredCount">0</span>)</span>
+        <button id="btnClearRestored" class="btn-ghost hidden" type="button">清空列表</button>
+      </div>
+      <div id="restoredList" class="file-list"></div>
+    </section>
+  </main>
+
+  <!-- Lower Zone: Adaptive Plaintext Reader -->
+  <section id="readerDock" class="reader-dock" aria-label="明文阅读区">
+    <div id="readerBar" class="reader-bar">
+      <div class="reader-status">
+        <span id="readerDot" class="reader-dot"></span>
+        <span id="readerSummary">明文阅读区 · 等待剪贴板命中占位符</span>
+      </div>
+      <div class="reader-actions">
+        <button id="btnCopyPlain" class="btn-chip hidden" type="button">复制明文</button>
+        <button id="btnToggleReader" class="btn-ghost hidden" type="button">收起</button>
+      </div>
+    </div>
+    <div id="readerBody" class="reader-body hidden">
+      <div id="readerContent"></div>
+    </div>
+  </section>
+
+  <script>
+    (function () {
+      // ----- DesktopAdapter (pywebview js_api) -----
+      class DesktopAdapter {
+        constructor() {
+          this.ready = new Promise((resolve) => {
+            if (window.pywebview && window.pywebview.api) {
+              resolve(window.pywebview.api);
+              return;
+            }
+            window.addEventListener(
+              'pywebviewready',
+              () => resolve(window.pywebview.api),
+              { once: true }
+            );
+          });
+        }
+
+        async call(method, ...args) {
+          const api = await this.ready;
+          if (!api || typeof api[method] !== 'function') {
+            throw new Error('桌面接口未就绪: ' + method);
+          }
+          return api[method](...args);
+        }
+
+        getState() { return this.call('get_state'); }
+        pickFiles(mode) { return this.call('pick_files', mode); }
+        maskFiles(paths) { return this.call('mask_files', paths); }
+        resolveNerAlerts(jobId, actions) { return this.call('resolve_ner_alerts', jobId, actions); }
+        maskClipboardText() { return this.call('mask_clipboard_text'); }
+        restoreText(text) { return this.call('restore_text', text); }
+        restoreFiles(paths) { return this.call('restore_files', paths); }
+        getLists() { return this.call('get_lists'); }
+        updateLists(wl, bl) { return this.call('update_lists', wl, bl); }
+        copyFileToClipboard(path) { return this.call('copy_file_to_clipboard', path); }
+        copyPlainText(text) { return this.call('copy_plain_text', text); }
+        openFile(path) { return this.call('open_file', path); }
+        revealFile(path) { return this.call('reveal_file', path); }
+        openExternalUrl(url) { return this.call('open_external_url', url); }
+        setWindowOptions(onTop, autoOverwrite) { return this.call('set_window_options', onTop, autoOverwrite); }
+        clearMaskedList() { return this.call('clear_masked_list'); }
+        clearRestoredList() { return this.call('clear_restored_list'); }
+      }
+
+      const adapter = new DesktopAdapter();
+
+      const state = {
+        onTop: true,
+        autoOverwrite: false,
+        maskedFiles: [],
+        restoredFiles: [],
+        whitelist: [],
+        blacklist: [],
+        vaultStats: { entries: 0, files: 0 },
+        plainText: '',
+        readerExpanded: false,
+      };
+
+      // DOM elements
+      const btnOnTop = document.getElementById('btnOnTop');
+      const btnAutoOverwrite = document.getElementById('btnAutoOverwrite');
+      const btnMaskClipboard = document.getElementById('btnMaskClipboard');
+      const btnListsToggle = document.getElementById('btnListsToggle');
+      const btnListsClose = document.getElementById('btnListsClose');
+      const listsPanel = document.getElementById('listsPanel');
+      const blCount = document.getElementById('blCount');
+      const blTags = document.getElementById('blTags');
+      const blForm = document.getElementById('blForm');
+      const blInput = document.getElementById('blInput');
+      const wlCount = document.getElementById('wlCount');
+      const wlTags = document.getElementById('wlTags');
+      const wlForm = document.getElementById('wlForm');
+      const wlInput = document.getElementById('wlInput');
+
+      const maskDrop = document.getElementById('maskDrop');
+      const maskProgress = document.getElementById('maskProgress');
+      const maskProgressText = document.getElementById('maskProgressText');
+      const toast = document.getElementById('toast');
+      const maskedCount = document.getElementById('maskedCount');
+      const maskedList = document.getElementById('maskedList');
+      const btnClearMasked = document.getElementById('btnClearMasked');
+
+      const restoreDrop = document.getElementById('restoreDrop');
+      const restoreProgress = document.getElementById('restoreProgress');
+      const restoreProgressText = document.getElementById('restoreProgressText');
+      const restoredCount = document.getElementById('restoredCount');
+      const restoredList = document.getElementById('restoredList');
+      const btnClearRestored = document.getElementById('btnClearRestored');
+
+      const readerBar = document.getElementById('readerBar');
+      const readerDot = document.getElementById('readerDot');
+      const readerSummary = document.getElementById('readerSummary');
+      const btnCopyPlain = document.getElementById('btnCopyPlain');
+      const btnToggleReader = document.getElementById('btnToggleReader');
+      const readerBody = document.getElementById('readerBody');
+      const readerContent = document.getElementById('readerContent');
+
+      let toastTimer = null;
+      function showToast(msg, variant) {
+        toast.textContent = String(msg || '');
+        toast.className = 'toast show' + (variant && variant !== 'success' ? ' ' + variant : '');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          toast.classList.remove('show');
+        }, variant === 'error' ? 4800 : 3800);
+      }
+
+      function formatError(err) {
+        if (!err) return '操作失败';
+        if (typeof err === 'string') return err;
+        return err.message || '操作失败';
+      }
+
+      function formatSize(bytes) {
+        const n = Number(bytes) || 0;
+        if (n < 1024) return n + ' B';
+        if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+        return (n / 1048576).toFixed(1) + ' MB';
+      }
+
+      function applyOptionsUI() {
+        btnOnTop.classList.toggle('active', Boolean(state.onTop));
+        btnOnTop.textContent = state.onTop ? '置顶中' : '置顶';
+        btnAutoOverwrite.classList.toggle('active-success', Boolean(state.autoOverwrite));
+        btnAutoOverwrite.textContent = state.autoOverwrite ? '自动覆写:开' : '自动覆写';
+      }
+
+      function renderTagList(container, countEl, words, isBlacklist) {
+        countEl.textContent = String(words.length);
+        container.replaceChildren();
+        if (words.length === 0) {
+          const empty = document.createElement('span');
+          empty.className = 'lists-hint';
+          empty.textContent = isBlacklist ? '暂无黑名单词条' : '暂无白名单词条';
+          container.appendChild(empty);
+          return;
+        }
+        words.forEach((word) => {
+          const tag = document.createElement('span');
+          tag.className = 'word-tag';
+          const text = document.createElement('span');
+          text.textContent = word;
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = '×';
+          del.title = '移除';
+          del.addEventListener('click', async () => {
+            del.disabled = true;
+            try {
+              const nextWl = isBlacklist ? null : state.whitelist.filter((w) => w !== word);
+              const nextBl = isBlacklist ? state.blacklist.filter((w) => w !== word) : null;
+              const res = await adapter.updateLists(nextWl, nextBl);
+              state.whitelist = res.whitelist || [];
+              state.blacklist = res.blacklist || [];
+              renderLists();
+              showToast(`已从${isBlacklist ? '黑名单' : '白名单'}移除：${word}`, 'info');
+            } catch (err) {
+              showToast('更新名单失败：' + formatError(err), 'error');
+            } finally {
+              del.disabled = false;
+            }
+          });
+          tag.append(text, del);
+          container.appendChild(tag);
+        });
+      }
+
+      function renderLists() {
+        renderTagList(blTags, blCount, state.blacklist, true);
+        renderTagList(wlTags, wlCount, state.whitelist, false);
+      }
+
+      function createFileActions(filePath) {
+        const actions = document.createElement('div');
+        actions.className = 'item-actions';
+
+        const copyBtn = document.createElement('button');
+        copyBtn.className = 'btn-chip';
+        copyBtn.type = 'button';
+        copyBtn.textContent = '复制文件';
+        copyBtn.addEventListener('click', async () => {
+          copyBtn.disabled = true;
+          try {
+            const res = await adapter.copyFileToClipboard(filePath);
+            if (res && res.ok) {
+              showToast('已复制文件到剪贴板，可直接粘贴', 'success');
+            } else {
+              showToast((res && res.error) || '复制失败，请点击「定位目录」拖入', 'warning');
+            }
+          } catch (err) {
+            showToast('复制失败：' + formatError(err), 'error');
+          } finally {
+            copyBtn.disabled = false;
+          }
+        });
+
+        const revealBtn = document.createElement('button');
+        revealBtn.className = 'btn-chip';
+        revealBtn.type = 'button';
+        revealBtn.textContent = '定位目录';
+        revealBtn.addEventListener('click', async () => {
+          revealBtn.disabled = true;
+          try {
+            await adapter.revealFile(filePath);
+          } catch (err) {
+            showToast('定位目录失败：' + formatError(err), 'error');
+          } finally {
+            revealBtn.disabled = false;
+          }
+        });
+
+        actions.append(copyBtn, revealBtn);
+        return actions;
+      }
+
+      async function handleNerResolve(container, jobId, actionsPayload, msg) {
+        const btns = Array.from(container.querySelectorAll('button'));
+        btns.forEach((b) => { b.disabled = true; });
+        try {
+          const res = await adapter.resolveNerAlerts(jobId, actionsPayload);
+          if (Array.isArray(res.maskedFiles)) state.maskedFiles = res.maskedFiles;
+          if (Array.isArray(res.whitelist)) state.whitelist = res.whitelist;
+          if (Array.isArray(res.blacklist)) state.blacklist = res.blacklist;
+          renderLists();
+          renderMaskedFiles();
+          const updated = res.file || {};
+          if (!updated.pendingReview && res.clipboardCopied) {
+            showToast(`${msg}；已复制脱敏文件，可切到浏览器粘贴`, 'success');
+          } else if (!updated.pendingReview && res.clipboardError) {
+            showToast(`${msg}（${res.clipboardError}）`, 'warning');
+          } else {
+            showToast(msg, 'success');
+          }
+        } catch (err) {
+          showToast('处理复核项失败：' + formatError(err), 'error');
+        } finally {
+          btns.forEach((b) => { if (b.isConnected) b.disabled = false; });
+        }
+      }
+
+      function renderMaskedFiles() {
+        const list = state.maskedFiles || [];
+        maskedCount.textContent = String(list.length);
+        btnClearMasked.classList.toggle('hidden', list.length === 0);
+        maskedList.replaceChildren();
+
+        if (list.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'empty-tip';
+          empty.textContent = '暂无已脱敏文件';
+          maskedList.appendChild(empty);
+          return;
+        }
+
+        list.forEach((f) => {
+          const alerts = Array.isArray(f.nerAlerts) ? f.nerAlerts : [];
+          const isPending = f.pendingReview === true && alerts.length > 0;
+
+          const entry = document.createElement('div');
+          entry.className = 'file-entry';
+
+          const row = document.createElement('div');
+          row.className = 'file-item';
+
+          const main = document.createElement('div');
+          main.className = 'file-main';
+
+          const names = document.createElement('div');
+          names.className = 'file-names';
+
+          const orig = document.createElement('span');
+          orig.className = 'orig-name';
+          orig.title = f.origName || '';
+          orig.textContent = f.origName || '';
+
+          const arrow = document.createElement('span');
+          arrow.className = 'arrow';
+          arrow.textContent = '→';
+
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.className = 'file-link-btn masked';
+          openBtn.title = '点击用系统默认程序打开：' + (f.maskedPath || f.maskedName || '');
+          openBtn.textContent = f.maskedName || '';
+          openBtn.addEventListener('click', () => {
+            adapter.openFile(f.maskedPath || '').catch((err) => {
+              showToast('打开文件失败：' + formatError(err), 'error');
+            });
+          });
+
+          names.append(orig, arrow, openBtn);
+
+          const meta = document.createElement('div');
+          meta.className = 'file-meta';
+          const status = document.createElement('span');
+          const count = Number(f.maskedCount) || 0;
+          if (isPending) {
+            status.className = 'warn';
+            status.textContent = `● 待复核 (${alerts.length})`;
+          } else {
+            status.className = 'ok';
+            status.textContent = `● 已脱敏 ${count} 处`;
+          }
+          const sizeSpan = document.createElement('span');
+          sizeSpan.textContent = ` · ${formatSize(f.size)}`;
+          meta.append(status, sizeSpan);
+          main.append(names, meta);
+
+          row.append(main, createFileActions(f.maskedPath || ''));
+          entry.appendChild(row);
+
+          if (isPending) {
+            const review = document.createElement('div');
+            review.className = 'ner-review';
+
+            const head = document.createElement('div');
+            head.className = 'ner-review-head';
+            const title = document.createElement('span');
+            title.className = 'ner-review-title';
+            title.textContent = `NER 二次审查 (${alerts.length} 项)`;
+
+            const bulk = document.createElement('div');
+            bulk.className = 'item-actions';
+
+            const maskAllBtn = document.createElement('button');
+            maskAllBtn.className = 'btn-chip accent';
+            maskAllBtn.type = 'button';
+            maskAllBtn.textContent = '全部脱敏';
+            maskAllBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              handleNerResolve(
+                review,
+                f.jobId || f.maskedName,
+                { mask: alerts.map((a) => ({ type: a.type, value: a.value })) },
+                `已二次脱敏 ${alerts.length} 项`
+              );
+            });
+
+            const ignoreAllBtn = document.createElement('button');
+            ignoreAllBtn.className = 'btn-chip';
+            ignoreAllBtn.type = 'button';
+            ignoreAllBtn.textContent = '全部忽略';
+            ignoreAllBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              handleNerResolve(
+                review,
+                f.jobId || f.maskedName,
+                { ignore: alerts.map((a) => ({ type: a.type, value: a.value })) },
+                '已忽略本次疑似项'
+              );
+            });
+
+            const toggleBtn = document.createElement('button');
+            toggleBtn.className = 'btn-ghost';
+            toggleBtn.type = 'button';
+            toggleBtn.textContent = '▾';
+
+            bulk.append(maskAllBtn, ignoreAllBtn, toggleBtn);
+            head.append(title, bulk);
+
+            const alertList = document.createElement('div');
+            alertList.className = 'ner-alert-list';
+
+            const toggleCollapse = () => {
+              const hidden = alertList.classList.toggle('hidden');
+              toggleBtn.textContent = hidden ? '▸' : '▾';
+            };
+            head.addEventListener('click', toggleCollapse);
+
+            alerts.forEach((a) => {
+              const aRow = document.createElement('div');
+              aRow.className = 'ner-alert-row';
+
+              const aInfo = document.createElement('div');
+              aInfo.className = 'ner-alert-info';
+              const tag = document.createElement('span');
+              tag.className = 'ner-type-tag';
+              tag.textContent = `[${a.label || a.type || '实体'}]`;
+              const val = document.createElement('span');
+              val.className = 'ner-val';
+              val.title = a.value || '';
+              val.textContent = a.value || '';
+              aInfo.append(tag, val);
+
+              const aBtns = document.createElement('div');
+              aBtns.className = 'item-actions';
+
+              const btnIgnore = document.createElement('button');
+              btnIgnore.className = 'btn-chip';
+              btnIgnore.type = 'button';
+              btnIgnore.textContent = '本次忽略';
+              btnIgnore.addEventListener('click', () => {
+                handleNerResolve(
+                  review,
+                  f.jobId || f.maskedName,
+                  { ignore: [{ type: a.type, value: a.value }] },
+                  `已本次忽略「${a.value}」`
+                );
+              });
+
+              const btnWl = document.createElement('button');
+              btnWl.className = 'btn-chip';
+              btnWl.type = 'button';
+              btnWl.textContent = '加白名单';
+              btnWl.addEventListener('click', () => {
+                handleNerResolve(
+                  review,
+                  f.jobId || f.maskedName,
+                  { whitelist: [a.value] },
+                  `已加入全局白名单「${a.value}」`
+                );
+              });
+
+              const btnMask = document.createElement('button');
+              btnMask.className = 'btn-chip accent';
+              btnMask.type = 'button';
+              btnMask.textContent = '二次脱敏';
+              btnMask.addEventListener('click', () => {
+                handleNerResolve(
+                  review,
+                  f.jobId || f.maskedName,
+                  { mask: [{ type: a.type, value: a.value }] },
+                  `已二次脱敏「${a.value}」`
+                );
+              });
+
+              aBtns.append(btnIgnore, btnWl, btnMask);
+              aRow.append(aInfo, aBtns);
+              alertList.appendChild(aRow);
+            });
+
+            review.append(head, alertList);
+            entry.appendChild(review);
+          }
+
+          maskedList.appendChild(entry);
+        });
+      }
+
+      function renderRestoredFiles() {
+        const list = state.restoredFiles || [];
+        restoredCount.textContent = String(list.length);
+        btnClearRestored.classList.toggle('hidden', list.length === 0);
+        restoredList.replaceChildren();
+
+        if (list.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'empty-tip';
+          empty.textContent = '暂无已还原文件';
+          restoredList.appendChild(empty);
+          return;
+        }
+
+        list.forEach((item) => {
+          const entry = document.createElement('div');
+          entry.className = 'file-entry';
+
+          const row = document.createElement('div');
+          row.className = 'file-item';
+
+          const main = document.createElement('div');
+          main.className = 'file-main';
+
+          const names = document.createElement('div');
+          names.className = 'file-names';
+
+          const src = item.source === 'auto' ? 'auto' : 'manual';
+          const badge = document.createElement('span');
+          badge.className = 'source-badge ' + src;
+          badge.textContent = src === 'auto' ? '自动' : '手动';
+
+          const inp = document.createElement('span');
+          inp.className = 'orig-name';
+          inp.title = item.inputName || '';
+          inp.textContent = item.inputName || '';
+
+          const arrow = document.createElement('span');
+          arrow.className = 'arrow';
+          arrow.textContent = '→';
+
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.className = 'file-link-btn restored';
+          openBtn.title = '点击用系统默认程序打开：' + (item.restoredPath || item.restoredName || '');
+          openBtn.textContent = item.restoredName || '';
+          openBtn.addEventListener('click', () => {
+            adapter.openFile(item.restoredPath || '').catch((err) => {
+              showToast('打开文件失败：' + formatError(err), 'error');
+            });
+          });
+
+          names.append(badge, inp, arrow, openBtn);
+
+          const meta = document.createElement('div');
+          meta.className = 'file-meta';
+          const okSpan = document.createElement('span');
+          okSpan.className = 'ok';
+          okSpan.textContent = `已还原 ${Number(item.restoredCount) || 0} 处`;
+          meta.append(okSpan);
+
+          const missing = Number(item.missingCount) || 0;
+          if (missing > 0) {
+            const missSpan = document.createElement('span');
+            missSpan.className = 'warn';
+            missSpan.textContent = ` · ${missing} 处未匹配`;
+            meta.append(missSpan);
+          }
+
+          main.append(names, meta);
+          row.append(main, createFileActions(item.restoredPath || ''));
+          entry.appendChild(row);
+          restoredList.appendChild(entry);
+        });
+      }
+
+      // ----- Pure-DOM Safe Markdown Renderer (DOM nodes only, Zero raw HTML execution) -----
+      function appendInlineMarkdown(parent, text) {
+        const tokenRe = /(`[^`]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[([^\]\n]+)\]\(([^)\n]+)\))/g;
+        let lastIdx = 0;
+        let m;
+        while ((m = tokenRe.exec(text)) !== null) {
+          if (m.index > lastIdx) {
+            parent.appendChild(document.createTextNode(text.slice(lastIdx, m.index)));
+          }
+          const tok = m[0];
+          if (tok.startsWith('`') && tok.endsWith('`')) {
+            const code = document.createElement('code');
+            code.textContent = tok.slice(1, -1);
+            parent.appendChild(code);
+          } else if (tok.startsWith('**') && tok.endsWith('**')) {
+            const strong = document.createElement('strong');
+            strong.textContent = tok.slice(2, -2);
+            parent.appendChild(strong);
+          } else if (tok.startsWith('*') && tok.endsWith('*')) {
+            const em = document.createElement('em');
+            em.textContent = tok.slice(1, -1);
+            parent.appendChild(em);
+          } else if (tok.startsWith('[')) {
+            const label = m[2] || '';
+            const href = (m[3] || '').trim();
+            if (/^https?:\/\//i.test(href)) {
+              const a = document.createElement('a');
+              a.href = '#';
+              a.setAttribute('data-external-url', href);
+              a.title = href;
+              a.textContent = label;
+              a.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                adapter.openExternalUrl(href).catch((err) => {
+                  showToast('打开外部链接失败：' + formatError(err), 'error');
+                });
+              });
+              parent.appendChild(a);
+            } else {
+              parent.appendChild(document.createTextNode(tok));
+            }
+          }
+          lastIdx = tokenRe.lastIndex;
+        }
+        if (lastIdx < text.length) {
+          parent.appendChild(document.createTextNode(text.slice(lastIdx)));
+        }
+      }
+
+      function renderSafeMarkdown(container, mdText) {
+        container.replaceChildren();
+        const lines = String(mdText || '').replace(/\r\n/g, '\n').split('\n');
+        let i = 0;
+        let listEl = null;
+        let listTag = '';
+
+        function flushList() {
+          if (listEl) {
+            container.appendChild(listEl);
+            listEl = null;
+            listTag = '';
+          }
+        }
+
+        while (i < lines.length) {
+          const line = lines[i];
+
+          if (line.trim().startsWith('```')) {
+            flushList();
+            const codeLines = [];
+            i++;
+            while (i < lines.length && !lines[i].trim().startsWith('```')) {
+              codeLines.push(lines[i]);
+              i++;
+            }
+            const pre = document.createElement('pre');
+            const code = document.createElement('code');
+            code.textContent = codeLines.join('\n');
+            pre.appendChild(code);
+            container.appendChild(pre);
+            i++;
+            continue;
+          }
+
+          if (/^\s*([-*_])\1\1+\s*$/.test(line)) {
+            flushList();
+            container.appendChild(document.createElement('hr'));
+            i++;
+            continue;
+          }
+
+          const headingMatch = line.match(/^(#{1,4})\s+(.+)$/);
+          if (headingMatch) {
+            flushList();
+            const level = headingMatch[1].length;
+            const h = document.createElement('h' + level);
+            appendInlineMarkdown(h, headingMatch[2]);
+            container.appendChild(h);
+            i++;
+            continue;
+          }
+
+          const ulMatch = line.match(/^\s*[-*+]\s+(.+)$/);
+          if (ulMatch) {
+            if (listTag !== 'ul') {
+              flushList();
+              listEl = document.createElement('ul');
+              listTag = 'ul';
+            }
+            const li = document.createElement('li');
+            appendInlineMarkdown(li, ulMatch[1]);
+            listEl.appendChild(li);
+            i++;
+            continue;
+          }
+
+          const olMatch = line.match(/^\s*\d+\.\s+(.+)$/);
+          if (olMatch) {
+            if (listTag !== 'ol') {
+              flushList();
+              listEl = document.createElement('ol');
+              listTag = 'ol';
+            }
+            const li = document.createElement('li');
+            appendInlineMarkdown(li, olMatch[1]);
+            listEl.appendChild(li);
+            i++;
+            continue;
+          }
+
+          flushList();
+
+          if (line.startsWith('>')) {
+            const bq = document.createElement('blockquote');
+            appendInlineMarkdown(bq, line.replace(/^>\s?/, ''));
+            container.appendChild(bq);
+            i++;
+            continue;
+          }
+
+          if (!line.trim()) {
+            i++;
+            continue;
+          }
+
+          const p = document.createElement('p');
+          appendInlineMarkdown(p, line);
+          container.appendChild(p);
+          i++;
+        }
+        flushList();
+      }
+
+      // Global click guard: prevent any anchor from navigating the WebView
+      document.addEventListener(
+        'click',
+        (e) => {
+          const anchor = e.target && e.target.closest ? e.target.closest('a') : null;
+          if (!anchor) return;
+          e.preventDefault();
+          const extUrl = anchor.getAttribute('data-external-url') || '';
+          if (extUrl && /^https?:\/\//i.test(extUrl)) {
+            adapter.openExternalUrl(extUrl).catch((err) => {
+              showToast('打开外部链接失败：' + formatError(err), 'error');
+            });
+          }
+        },
+        true
+      );
+
+      function setReaderState(expanded, summaryText) {
+        state.readerExpanded = Boolean(expanded) && Boolean(state.plainText);
+        const hasText = Boolean(state.plainText);
+        readerDot.classList.toggle('active', hasText);
+        btnCopyPlain.classList.toggle('hidden', !hasText);
+        btnToggleReader.classList.toggle('hidden', !hasText);
+        readerBody.classList.toggle('hidden', !state.readerExpanded);
+        btnToggleReader.textContent = state.readerExpanded ? '收起' : '展开';
+        if (summaryText) {
+          readerSummary.textContent = summaryText;
+        } else if (!hasText) {
+          readerSummary.textContent = '明文阅读区 · 等待剪贴板命中占位符';
+        }
+      }
+
+      function showRestoredPlaintext(payload) {
+        if (!payload || !payload.restoredText) return;
+        state.plainText = String(payload.restoredText);
+        renderSafeMarkdown(readerContent, state.plainText);
+        const count = Number(payload.restoredCount) || 0;
+        let summary = `已还原明文 (${count} 处)`;
+        if (payload.overwritten) {
+          summary += ' · 已写回剪贴板';
+        } else if (payload.abortedByChange) {
+          summary += ' · 剪贴板已变更，仅阅读区保留';
+        }
+        setReaderState(true, summary);
+      }
+
+      window.__testRenderMarkdown = function (md) {
+        state.plainText = String(md || '');
+        renderSafeMarkdown(readerContent, state.plainText);
+        setReaderState(true, '测试预览');
+      };
+
+      function handleMaskResponse(res) {
+        if (!res || res.cancelled) return;
+        if (Array.isArray(res.maskedFiles)) {
+          state.maskedFiles = res.maskedFiles;
+          renderMaskedFiles();
+        }
+        if (Array.isArray(res.errors) && res.errors.length > 0) {
+          showToast('部分文件脱敏失败：' + res.errors[0].error, 'error');
+          return;
+        }
+        const files = res.files || [];
+        if (files.length === 0) return;
+        const hasPending = files.some((f) => f && f.pendingReview);
+        if (hasPending) {
+          showToast('脱敏完成，请先处理 NER 二次审查疑似项', 'warning');
+        } else if (res.clipboardCopied) {
+          showToast('已复制脱敏文件，可切到浏览器粘贴（或点击「定位目录」拖入）', 'success');
+        } else {
+          showToast(
+            res.clipboardError || '脱敏完成，请点击「定位目录」拖入浏览器',
+            'info'
+          );
+        }
+      }
+
+      function handleRestoreResponse(res) {
+        if (!res || res.cancelled) return;
+        if (Array.isArray(res.restoredFiles)) {
+          state.restoredFiles = res.restoredFiles;
+          renderRestoredFiles();
+        }
+        if (Array.isArray(res.errors) && res.errors.length > 0) {
+          showToast('文件还原失败：' + res.errors[0].error, 'error');
+          return;
+        }
+        const files = res.files || [];
+        const skipped = res.skipped || [];
+        if (files.length > 0) {
+          const first = files[0];
+          showToast(
+            `已还原至 restored/：${first.restoredName}（${first.restoredCount || 0} 处）`,
+            'success'
+          );
+        } else if (skipped.length > 0) {
+          showToast(skipped[0].reason || '未命中已知占位符，已跳过', 'info');
+        }
+      }
+
+      // Events pushed from Python backend (drag-drop, clipboard monitor, downloads watcher)
+      window.__desktopPush = function (eventName, payload) {
+        if (eventName === 'mask-result') {
+          maskProgress.classList.add('hidden');
+          handleMaskResponse(payload);
+        } else if (eventName === 'restore-result') {
+          restoreProgress.classList.add('hidden');
+          handleRestoreResponse(payload);
+        } else if (eventName === 'clipboard-restored') {
+          showRestoredPlaintext(payload);
+        } else if (eventName === 'auto-restored') {
+          adapter.getState().then((st) => {
+            if (st && Array.isArray(st.restoredFiles)) {
+              state.restoredFiles = st.restoredFiles;
+              renderRestoredFiles();
+            }
+          }).catch(() => {});
+          if (payload && payload.restoredName) {
+            showToast(`已自动嗅探并还原：${payload.restoredName}`, 'success');
+          }
+        } else if (eventName === 'drop-no-path') {
+          showToast('未能获取拖入文件路径，请点击区域选择文件', 'warning');
+        }
+      };
+
+      // Drag visual highlights + prevent WebView navigation on missed drops
+      function wireDropVisual(zone, mode) {
+        zone.addEventListener('click', async () => {
+          const prog = mode === 'mask' ? maskProgress : restoreProgress;
+          prog.classList.remove('hidden');
+          try {
+            const res = await adapter.pickFiles(mode);
+            if (mode === 'mask') handleMaskResponse(res);
+            else handleRestoreResponse(res);
+          } catch (err) {
+            showToast('选择文件失败：' + formatError(err), 'error');
+          } finally {
+            prog.classList.add('hidden');
+          }
+        });
+        zone.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            zone.click();
+          }
+        });
+        ['dragenter', 'dragover'].forEach((ev) => {
+          zone.addEventListener(ev, (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            zone.classList.add('dragover');
+          });
+        });
+        ['dragleave', 'drop'].forEach((ev) => {
+          zone.addEventListener(ev, () => {
+            zone.classList.remove('dragover');
+          });
+        });
+      }
+
+      wireDropVisual(maskDrop, 'mask');
+      wireDropVisual(restoreDrop, 'restore');
+
+      document.addEventListener('dragover', (e) => { e.preventDefault(); });
+      document.addEventListener('drop', (e) => { e.preventDefault(); });
+
+      // Top bar button handlers
+      btnOnTop.addEventListener('click', async () => {
+        btnOnTop.disabled = true;
+        try {
+          const res = await adapter.setWindowOptions(!state.onTop, null);
+          state.onTop = Boolean(res.onTop);
+          applyOptionsUI();
+        } catch (err) {
+          showToast('切换置顶失败：' + formatError(err), 'error');
+        } finally {
+          btnOnTop.disabled = false;
+        }
+      });
+
+      btnAutoOverwrite.addEventListener('click', async () => {
+        btnAutoOverwrite.disabled = true;
+        try {
+          const res = await adapter.setWindowOptions(null, !state.autoOverwrite);
+          state.autoOverwrite = Boolean(res.autoOverwrite);
+          applyOptionsUI();
+          showToast(
+            state.autoOverwrite
+              ? '已开启：命中 AI 占位符回复时自动覆写剪贴板'
+              : '已关闭自动覆写（仍会在下方明文阅读区展示）',
+            'info'
+          );
+        } catch (err) {
+          showToast('切换自动覆写失败：' + formatError(err), 'error');
+        } finally {
+          btnAutoOverwrite.disabled = false;
+        }
+      });
+
+      btnMaskClipboard.addEventListener('click', async () => {
+        btnMaskClipboard.disabled = true;
+        try {
+          const res = await adapter.maskClipboardText();
+          if (res.empty) {
+            showToast('当前剪贴板无文字内容', 'info');
+          } else if (res.written && res.maskedCount > 0) {
+            showToast(`已脱敏剪贴板文字 ${res.maskedCount} 处并写回`, 'success');
+          } else {
+            showToast('剪贴板文字未命中新增敏感信息', 'info');
+          }
+        } catch (err) {
+          showToast('脱敏剪贴板失败：' + formatError(err), 'error');
+        } finally {
+          btnMaskClipboard.disabled = false;
+        }
+      });
+
+      btnListsToggle.addEventListener('click', () => {
+        const hidden = listsPanel.classList.toggle('hidden');
+        btnListsToggle.classList.toggle('active', !hidden);
+      });
+      btnListsClose.addEventListener('click', () => {
+        listsPanel.classList.add('hidden');
+        btnListsToggle.classList.remove('active');
+      });
+
+      blForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const word = blInput.value.trim();
+        if (!word) return;
+        const nextBl = Array.from(new Set([...state.blacklist, word]));
+        try {
+          const res = await adapter.updateLists(null, nextBl);
+          state.whitelist = res.whitelist || [];
+          state.blacklist = res.blacklist || [];
+          blInput.value = '';
+          renderLists();
+          showToast(`已加入黑名单：${word}`, 'success');
+        } catch (err) {
+          showToast('添加黑名单失败：' + formatError(err), 'error');
+        }
+      });
+
+      wlForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const word = wlInput.value.trim();
+        if (!word) return;
+        const nextWl = Array.from(new Set([...state.whitelist, word]));
+        try {
+          const res = await adapter.updateLists(nextWl, null);
+          state.whitelist = res.whitelist || [];
+          state.blacklist = res.blacklist || [];
+          wlInput.value = '';
+          renderLists();
+          showToast(`已加入白名单：${word}`, 'success');
+        } catch (err) {
+          showToast('添加白名单失败：' + formatError(err), 'error');
+        }
+      });
+
+      btnClearMasked.addEventListener('click', async () => {
+        try {
+          const res = await adapter.clearMaskedList();
+          state.maskedFiles = res.maskedFiles || [];
+          renderMaskedFiles();
+        } catch (err) {
+          showToast('清空失败：' + formatError(err), 'error');
+        }
+      });
+
+      btnClearRestored.addEventListener('click', async () => {
+        try {
+          const res = await adapter.clearRestoredList();
+          state.restoredFiles = res.restoredFiles || [];
+          renderRestoredFiles();
+        } catch (err) {
+          showToast('清空失败：' + formatError(err), 'error');
+        }
+      });
+
+      btnCopyPlain.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!state.plainText) return;
+        try {
+          const res = await adapter.copyPlainText(state.plainText);
+          showToast(res && res.ok ? '已复制明文到剪贴板' : '复制明文失败', res && res.ok ? 'success' : 'error');
+        } catch (err) {
+          showToast('复制明文失败：' + formatError(err), 'error');
+        }
+      });
+
+      function toggleReader(e) {
+        if (e) e.stopPropagation();
+        if (!state.plainText) return;
+        setReaderState(!state.readerExpanded);
+      }
+      btnToggleReader.addEventListener('click', toggleReader);
+      readerBar.addEventListener('click', toggleReader);
+
+      // ----- Startup -----
+      async function init() {
+        applyOptionsUI();
+        renderLists();
+        renderMaskedFiles();
+        renderRestoredFiles();
+        setReaderState(false);
+
+        try {
+          const st = await adapter.getState();
+          if (st) {
+            state.onTop = Boolean(st.onTop);
+            state.autoOverwrite = Boolean(st.autoOverwrite);
+            state.maskedFiles = st.maskedFiles || [];
+            state.restoredFiles = st.restoredFiles || [];
+            state.whitelist = st.whitelist || [];
+            state.blacklist = st.blacklist || [];
+            state.vaultStats = st.vaultStats || { entries: 0, files: 0 };
+            applyOptionsUI();
+            renderLists();
+            renderMaskedFiles();
+            renderRestoredFiles();
+          }
+        } catch (err) {
+          showToast('初始化失败：' + formatError(err), 'error');
+        }
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>
