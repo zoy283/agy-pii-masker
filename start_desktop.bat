@@ -16,7 +16,6 @@ if not exist "%ROOT%\requirements-desktop.txt" (
     exit /b 1
 )
 
-rem 若已有 .venv-desktop 且满足 Python 3.10+，直接跳过系统探测
 if exist "%VENV_PY%" (
     "%VENV_PY%" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
     if not errorlevel 1 goto :check_deps
@@ -32,8 +31,11 @@ if defined PII_MASKER_PYTHON (
 )
 
 if not defined SYS_PY (
-    for /f "usebackq delims=" %%I in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$cands = @(); $pyCmd = Get-Command py -ErrorAction SilentlyContinue; if ($pyCmd) { try { $p = & py -3 -c 'import sys; print(sys.executable) if sys.version_info >= (3,10) else exit(1)' 2>$null; if ($LASTEXITCODE -eq 0 -and $p) { $cands += $p.Trim() } } catch {} }; $cands += @(Get-Command python -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source } | Where-Object { $_ }); $cands += @((Join-Path $env:USERPROFILE 'miniconda3\python.exe'), (Join-Path $env:USERPROFILE 'anaconda3\python.exe'), (Join-Path $env:LOCALAPPDATA 'miniconda3\python.exe'), (Join-Path $env:LOCALAPPDATA 'anaconda3\python.exe'), 'C:\ProgramData\miniconda3\python.exe', 'C:\ProgramData\anaconda3\python.exe'); foreach ($pat in @((Join-Path $env:LOCALAPPDATA 'Programs\Python\Python3*\python.exe'), (Join-Path $env:USERPROFILE 'miniconda3\envs\*\python.exe'), (Join-Path $env:USERPROFILE 'anaconda3\envs\*\python.exe'), 'C:\Python3*\python.exe', 'C:\Program Files\Python3*\python.exe')) { $cands += @(Get-Item $pat -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object { $_.FullName }) }; foreach ($c in ($cands | Select-Object -Unique)) { if ($c -and (Test-Path -LiteralPath $c)) { try { & $c -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)' 2>$null; if ($LASTEXITCODE -eq 0) { Write-Output $c; break } } catch {} } }"`) do (
-        set "SYS_PY=%%I"
+    set "PROBE_OUT=%TEMP%\piimask_py310_%RANDOM%.txt"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$cands = @(); $pyCmd = Get-Command py -ErrorAction SilentlyContinue; if ($pyCmd) { try { $p = & py -3 -c 'import sys; print(sys.executable) if sys.version_info >= (3,10) else exit(1)' 2>$null; if ($LASTEXITCODE -eq 0 -and $p) { $cands += $p.Trim() } } catch {} }; $cands += @(Get-Command python -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source } | Where-Object { $_ }); $cands += @((Join-Path $env:USERPROFILE 'miniconda3\python.exe'), (Join-Path $env:USERPROFILE 'anaconda3\python.exe'), (Join-Path $env:LOCALAPPDATA 'miniconda3\python.exe'), (Join-Path $env:LOCALAPPDATA 'anaconda3\python.exe'), 'C:\ProgramData\miniconda3\python.exe', 'C:\ProgramData\anaconda3\python.exe'); foreach ($pat in @((Join-Path $env:LOCALAPPDATA 'Programs\Python\Python3*\python.exe'), (Join-Path $env:USERPROFILE 'miniconda3\envs\*\python.exe'), (Join-Path $env:USERPROFILE 'anaconda3\envs\*\python.exe'), 'C:\Python3*\python.exe', 'C:\Program Files\Python3*\python.exe')) { $cands += @(Get-Item $pat -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object { $_.FullName }) }; foreach ($c in ($cands | Select-Object -Unique)) { if ($c -and (Test-Path -LiteralPath $c)) { try { & $c -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)' 2>$null; if ($LASTEXITCODE -eq 0) { Write-Output $c; break } } catch {} } }" > "%PROBE_OUT%" 2>nul
+    if exist "%PROBE_OUT%" (
+        set /p SYS_PY=<"%PROBE_OUT%"
+        del /q "%PROBE_OUT%" >nul 2>&1
     )
 )
 
