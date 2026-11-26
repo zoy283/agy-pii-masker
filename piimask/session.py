@@ -13,15 +13,69 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
+
+from .vault import atomic_replace, file_lock
 
 DEFAULT_PLUGIN_DATA = Path.home() / ".gemini" / "antigravity" / "plugin_data" / "pii-masker"
+AGY_PLUGIN_INSTALL_DIR = Path.home() / ".gemini" / "config" / "plugins" / "pii-masker"
 DEFAULT_MASKED_TTL_DAYS = 7
 DEFAULT_VAULT_TTL_DAYS = 30
+
+_T = TypeVar("_T")
+
+
+def _default_desktop_data_dir() -> Path:
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            return Path(local_app) / "agy-pii-masker"
+        return Path.home() / ".agy-pii-masker"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "agy-pii-masker"
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg_data:
+        return Path(xdg_data) / "agy-pii-masker"
+    return Path.home() / ".local" / "share" / "agy-pii-masker"
+
+
+def is_agy_plugin_installed() -> bool:
+    """检测本机是否已安装 Antigravity pii-masker 插件。"""
+    return (AGY_PLUGIN_INSTALL_DIR / "plugin.json").is_file() or DEFAULT_PLUGIN_DATA.exists()
+
+
+def resolve_desktop_data_dir(override: Optional[str | Path] = None) -> Path:
+    """Desktop 数据目录解析顺序：
+    1. 显式 override 参数；
+    2. 显式环境变量 PII_MASKER_DATA_DIR；
+    3. 检测到已安装 AGY 插件时复用插件用户数据目录；
+    4. 使用 Desktop 独立数据目录（不可写时回退到项目本地 .desktop_data）。
+    """
+    if override:
+        d = Path(override)
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    env_dir = os.environ.get("PII_MASKER_DATA_DIR", "").strip()
+    if env_dir and "${" not in env_dir:
+        d = Path(env_dir)
+    elif is_agy_plugin_installed():
+        d = DEFAULT_PLUGIN_DATA
+    else:
+        d = _default_desktop_data_dir()
+
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    except OSError:
+        fallback = Path(__file__).resolve().parent.parent / ".desktop_data"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
 
 
 def get_data_dir(override: Optional[str | Path] = None) -> Path:
@@ -79,15 +133,30 @@ def load_shared_state(data_dir: Optional[str | Path] = None) -> Dict[str, Any]:
 def save_shared_state(state: Dict[str, Any], data_dir: Optional[str | Path] = None) -> None:
     p = get_shared_state_path(data_dir)
     p.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(p.parent), suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(state, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, p)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    with file_lock(p):
+        fd, tmp = tempfile.mkstemp(dir=str(p.parent), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(state, fh, ensure_ascii=False, indent=2)
+            atomic_replace(tmp, p)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+
+
+def update_shared_state(
+    mutator: Callable[[Dict[str, Any]], _T],
+    data_dir: Optional[str | Path] = None,
+) -> Tuple[Dict[str, Any], _T]:
+    """跨进程事务锁保护的 state.json 读写事务：获取锁 -> 读最新文件 -> 修改 -> 原子替换 -> 释放锁。"""
+    p = get_shared_state_path(data_dir)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(p):
+        state = load_shared_state(data_dir)
+        result = mutator(state)
+        save_shared_state(state, data_dir=data_dir)
+        return state, result
 
 
 def record_recent_restored(
@@ -110,34 +179,104 @@ def record_recent_restored(
         "timestamp": datetime.now().isoformat(timespec="seconds"),
     }
 
-    state = load_shared_state(data_dir)
-    existing = state.get("recent_restored")
-    if not isinstance(existing, list):
-        existing = []
+    def _mutate(state: Dict[str, Any]) -> List[Dict[str, Any]]:
+        existing = state.get("recent_restored")
+        if not isinstance(existing, list):
+            existing = []
 
-    new_key = restored_path.lower()
-    deduped: List[Dict[str, Any]] = [entry]
-    for rec in existing:
-        if not isinstance(rec, dict):
-            continue
-        rec_path = str(rec.get("restoredPath", "")).replace("\\", "/").strip().lower()
-        if new_key and rec_path == new_key:
-            continue
-        deduped.append(rec)
+        new_key = restored_path.lower()
+        deduped: List[Dict[str, Any]] = [entry]
+        for rec in existing:
+            if not isinstance(rec, dict):
+                continue
+            rec_path = str(rec.get("restoredPath", "")).replace("\\", "/").strip().lower()
+            if new_key and rec_path == new_key:
+                continue
+            deduped.append(rec)
 
-    limit = max(1, int(max_items))
-    recent = deduped[:limit]
-    state["recent_restored"] = recent
-    save_shared_state(state, data_dir=data_dir)
+        limit = max(1, int(max_items))
+        recent = deduped[:limit]
+        state["recent_restored"] = recent
+        return recent
+
+    _, recent = update_shared_state(_mutate, data_dir=data_dir)
     return recent
 
 
 def clear_recent_restored(data_dir: Optional[str | Path] = None) -> List[Dict[str, Any]]:
     """仅清空 state.json["recent_restored"] 展示列表（不删除磁盘文件，不动 vault.json）。"""
-    state = load_shared_state(data_dir)
-    state["recent_restored"] = []
-    save_shared_state(state, data_dir=data_dir)
-    return []
+
+    def _mutate(state: Dict[str, Any]) -> List[Dict[str, Any]]:
+        state["recent_restored"] = []
+        return []
+
+    _, recent = update_shared_state(_mutate, data_dir=data_dir)
+    return recent
+
+
+def get_desktop_state_path(data_dir: Optional[str | Path] = None) -> Path:
+    return resolve_desktop_data_dir(data_dir) / "desktop_state.json"
+
+
+def _default_desktop_state() -> Dict[str, Any]:
+    return {
+        "on_top": True,
+        "auto_overwrite": False,
+        "masked_files": [],
+        "restored_files": [],
+    }
+
+
+def load_desktop_state(data_dir: Optional[str | Path] = None) -> Dict[str, Any]:
+    p = get_desktop_state_path(data_dir)
+    if not p.exists():
+        return _default_desktop_state()
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            return {
+                "on_top": bool(data.get("on_top", True)),
+                "auto_overwrite": bool(data.get("auto_overwrite", False)),
+                "masked_files": list(data.get("masked_files"))
+                if isinstance(data.get("masked_files"), list)
+                else [],
+                "restored_files": list(data.get("restored_files"))
+                if isinstance(data.get("restored_files"), list)
+                else [],
+            }
+    except Exception:
+        pass
+    return _default_desktop_state()
+
+
+def save_desktop_state(state: Dict[str, Any], data_dir: Optional[str | Path] = None) -> None:
+    p = get_desktop_state_path(data_dir)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(p):
+        fd, tmp = tempfile.mkstemp(dir=str(p.parent), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(state, fh, ensure_ascii=False, indent=2)
+            atomic_replace(tmp, p)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+
+
+def update_desktop_state(
+    mutator: Callable[[Dict[str, Any]], _T],
+    data_dir: Optional[str | Path] = None,
+) -> Tuple[Dict[str, Any], _T]:
+    """跨进程锁保护的 desktop_state.json 读写事务。"""
+    p = get_desktop_state_path(data_dir)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(p):
+        state = load_desktop_state(data_dir)
+        result = mutator(state)
+        save_desktop_state(state, data_dir=data_dir)
+        return state, result
 
 
 def _env_int(name: str, default: int) -> int:
@@ -196,18 +335,27 @@ def cleanup_stale_data(
     # 2. 同步剔除 state.json["attached_files"] 中已失效的条目
     if stats["masked_removed"] > 0:
         try:
-            state = load_shared_state(data_dir)
-            attached = state.get("attached_files")
-            if isinstance(attached, list) and attached:
-                kept = [
-                    it for it in attached
-                    if not isinstance(it, dict)
-                    or not it.get("maskedPath")
-                    or os.path.isfile(str(it["maskedPath"]))
-                ]
-                if len(kept) != len(attached):
-                    state["attached_files"] = kept
-                    save_shared_state(state, data_dir=data_dir)
+            def _prune_attached(state: Dict[str, Any]) -> None:
+                attached = state.get("attached_files")
+                if isinstance(attached, list) and attached:
+                    kept = [
+                        it for it in attached
+                        if not isinstance(it, dict)
+                        or not it.get("maskedPath")
+                        or os.path.isfile(str(it["maskedPath"]))
+                    ]
+                    if len(kept) != len(attached):
+                        state["attached_files"] = kept
+
+            state_path = get_shared_state_path(data_dir)
+            if state_path.is_file():
+                with file_lock(state_path):
+                    cur_state = load_shared_state(data_dir)
+                    before = len(cur_state.get("attached_files") or [])
+                    _prune_attached(cur_state)
+                    after = len(cur_state.get("attached_files") or [])
+                    if after != before:
+                        save_shared_state(cur_state, data_dir=data_dir)
         except Exception:
             pass
 
@@ -218,12 +366,12 @@ def cleanup_stale_data(
             if vault_path.is_file():
                 from .vault import Vault
 
-                vault = Vault.load(str(vault_path))
-                rm_entries, rm_files = vault.prune_stale(max_age_days=v_days)
-                if rm_entries or rm_files:
-                    vault.save(str(vault_path))
-                    stats["vault_entries_removed"] = rm_entries
-                    stats["vault_files_removed"] = rm_files
+                with Vault.locked(vault_path, save=False) as vault:
+                    rm_entries, rm_files = vault.prune_stale(max_age_days=v_days)
+                    if rm_entries or rm_files:
+                        vault.save(str(vault_path))
+                        stats["vault_entries_removed"] = rm_entries
+                        stats["vault_files_removed"] = rm_files
         except Exception:
             pass
 

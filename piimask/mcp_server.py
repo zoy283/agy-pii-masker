@@ -61,6 +61,7 @@ from piimask.session import (
     load_shared_state,
     record_recent_restored,
     save_shared_state,
+    update_shared_state,
 )
 from piimask.vault import Vault
 from piimask.whitelist import add_word, load_whitelist, remove_word
@@ -223,12 +224,10 @@ TOOLS: List[Dict[str, Any]] = [
 
 def _load_vault() -> Vault:
     vp = get_shared_vault_path()
-    if vp.exists():
-        try:
-            return Vault.load(str(vp))
-        except Exception:
-            pass
-    return Vault()
+    try:
+        return Vault.load_locked(vp)
+    except Exception:
+        return Vault()
 
 
 def _save_vault(vault: Vault) -> None:
@@ -293,8 +292,16 @@ def _state_payload() -> Dict[str, Any]:
         if isinstance(r, dict) and os.path.isfile(r.get("restoredPath", ""))
     ]
     if len(recent) != len(raw_recent if isinstance(raw_recent, list) else []):
-        state["recent_restored"] = recent
-        save_shared_state(state)
+        def _prune_recent(latest_state: Dict[str, Any]) -> List[Dict[str, Any]]:
+            cur_recent = latest_state.get("recent_restored", [])
+            kept = [
+                r for r in (cur_recent if isinstance(cur_recent, list) else [])
+                if isinstance(r, dict) and os.path.isfile(r.get("restoredPath", ""))
+            ]
+            latest_state["recent_restored"] = kept
+            return kept
+
+        _, recent = update_shared_state(_prune_recent)
 
     vault = _load_vault()
     wl = sorted(load_whitelist(_get_whitelist_path()))
@@ -322,28 +329,26 @@ def _handle_mask_upload(args: Dict[str, Any]) -> Dict[str, Any]:
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
         raise ValueError(f"文件超过 20MB 限制（当前 {len(raw_bytes) / 1048576:.1f} MB）")
 
-    vault = _load_vault()
     wl = load_whitelist(_get_whitelist_path())
-    masker = Masker(vault, use_ner=True, audit_ner=True, whitelist=wl)
     masked_dir = get_masked_dir()
 
     with tempfile.TemporaryDirectory(prefix="piimask_up_") as tmpdir:
         tmp_src = Path(tmpdir) / raw_name
         tmp_src.write_bytes(raw_bytes)
 
-        masked_name = vault.register_file(str(tmp_src))
-        dst_path = masked_dir / masked_name
+        with Vault.locked(get_shared_vault_path()) as vault:
+            masker = Masker(vault, use_ner=True, audit_ner=True, whitelist=wl)
+            masked_name = vault.register_file(str(tmp_src))
+            dst_path = masked_dir / masked_name
 
-        res = FileResult(
-            src=str(tmp_src),
-            dst=str(dst_path),
-            fmt="",
-            action="mask",
-            size=len(raw_bytes),
-        )
-        process(str(tmp_src), str(dst_path), masker, "mask", res)
-
-    _save_vault(vault)
+            res = FileResult(
+                src=str(tmp_src),
+                dst=str(dst_path),
+                fmt="",
+                action="mask",
+                size=len(raw_bytes),
+            )
+            process(str(tmp_src), str(dst_path), masker, "mask", res)
 
     wl_vals = sorted({val for _, val in (res.whitelisted or [])})
     seen_alert_vals: set[str] = set()
@@ -378,16 +383,17 @@ def _handle_mask_upload(args: Dict[str, Any]) -> Dict[str, Any]:
     }
 
     # 仅按 masked_name 缓存脱敏元数据供 app_resolve_ner_alerts 查询，不作为全局挂载清单推给其他会话
-    state = load_shared_state()
-    raw_meta = state.get("file_meta")
-    file_meta: Dict[str, Any] = {
-        k: v
-        for k, v in (raw_meta.items() if isinstance(raw_meta, dict) else [])
-        if isinstance(v, dict) and os.path.isfile(v.get("maskedPath", ""))
-    }
-    file_meta[masked_name] = item
-    state["file_meta"] = file_meta
-    save_shared_state(state)
+    def _save_meta(state: Dict[str, Any]) -> None:
+        raw_meta = state.get("file_meta")
+        file_meta: Dict[str, Any] = {
+            k: v
+            for k, v in (raw_meta.items() if isinstance(raw_meta, dict) else [])
+            if isinstance(v, dict) and os.path.isfile(v.get("maskedPath", ""))
+        }
+        file_meta[masked_name] = item
+        state["file_meta"] = file_meta
+
+    update_shared_state(_save_meta)
 
     payload = _state_payload()
     payload["file"] = item
@@ -469,38 +475,37 @@ def _handle_resolve_ner_alerts(args: Dict[str, Any]) -> Dict[str, Any]:
                 handled_values.add(val)
 
     if entities:
-        vault = _load_vault()
         wl = load_whitelist(wl_path) - {v for _, v in entities}
         extra_finders = make_literal_finders(entities)
-        masker = Masker(
-            vault,
-            extra_rules=extra_finders,
-            use_ner=False,
-            audit_ner=False,
-            whitelist=wl,
-        )
-        fd, tmp_name = tempfile.mkstemp(dir=str(masked_path.parent), suffix=masked_path.suffix)
-        os.close(fd)
-        tmp_dst = Path(tmp_name)
-        try:
-            res = FileResult(
-                src=str(masked_path),
-                dst=str(tmp_dst),
-                fmt="",
-                action="mask",
-                size=masked_path.stat().st_size,
+        with Vault.locked(get_shared_vault_path()) as vault:
+            masker = Masker(
+                vault,
+                extra_rules=extra_finders,
+                use_ner=False,
+                audit_ner=False,
+                whitelist=wl,
             )
-            process(str(masked_path), str(tmp_dst), masker, "mask", res)
-            os.replace(str(tmp_dst), str(masked_path))
-        except BaseException:
-            if tmp_dst.exists():
-                try:
-                    tmp_dst.unlink()
-                except OSError:
-                    pass
-            raise
+            fd, tmp_name = tempfile.mkstemp(dir=str(masked_path.parent), suffix=masked_path.suffix)
+            os.close(fd)
+            tmp_dst = Path(tmp_name)
+            try:
+                res = FileResult(
+                    src=str(masked_path),
+                    dst=str(tmp_dst),
+                    fmt="",
+                    action="mask",
+                    size=masked_path.stat().st_size,
+                )
+                process(str(masked_path), str(tmp_dst), masker, "mask", res)
+                os.replace(str(tmp_dst), str(masked_path))
+            except BaseException:
+                if tmp_dst.exists():
+                    try:
+                        tmp_dst.unlink()
+                    except OSError:
+                        pass
+                raise
 
-        _save_vault(vault)
         item["maskedCount"] = int(item.get("maskedCount", 0)) + int(res.total)
         stats = dict(item.get("stats") or {})
         for k, v in (res.stats or {}).items():
@@ -519,8 +524,14 @@ def _handle_resolve_ner_alerts(args: Dict[str, Any]) -> Dict[str, Any]:
         item["nerAlerts"] = remaining
         item["pendingReview"] = len(remaining) > 0
 
-    file_meta[masked_name] = item
-    save_shared_state(state)
+    def _update_item(latest_state: Dict[str, Any]) -> None:
+        fm = latest_state.get("file_meta")
+        if not isinstance(fm, dict):
+            fm = {}
+            latest_state["file_meta"] = fm
+        fm[masked_name] = item
+
+    update_shared_state(_update_item)
 
     payload = _state_payload()
     payload["file"] = item

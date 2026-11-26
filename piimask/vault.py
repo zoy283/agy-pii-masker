@@ -9,14 +9,147 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import tempfile
+import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
-from typing import Dict, Optional
+from pathlib import Path
+from typing import Dict, Iterator, Optional
 
 from .office_bridge import target_modern_ext
 from .rules import TYPES, priority_of
 
 TOKEN_TMPL = "[[{type}_{n}]]"
+
+_THREAD_LOCKS_GUARD = threading.Lock()
+_THREAD_LOCKS: Dict[str, threading.RLock] = {}
+_LOCK_DEPTH: Dict[tuple[int, str], int] = {}
+
+
+def _get_thread_lock(norm_lock_path: str) -> threading.RLock:
+    with _THREAD_LOCKS_GUARD:
+        lock = _THREAD_LOCKS.get(norm_lock_path)
+        if lock is None:
+            lock = threading.RLock()
+            _THREAD_LOCKS[norm_lock_path] = lock
+        return lock
+
+
+def atomic_replace(
+    src_tmp: str | Path,
+    dst: str | Path,
+    *,
+    retries: int = 10,
+    delay: float = 0.02,
+) -> None:
+    """原子替换目标文件，并在 Windows 遇到短暂读取占用时做短暂重试。"""
+    src_s = str(src_tmp)
+    dst_s = str(dst)
+    attempts = max(1, int(retries))
+    for i in range(attempts):
+        try:
+            os.replace(src_s, dst_s)
+            return
+        except PermissionError:
+            if i == attempts - 1:
+                raise
+            time.sleep(delay)
+
+
+def _acquire_os_lock(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _release_os_lock(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+@contextmanager
+def file_lock(target_path: str | Path, timeout: float = 15.0) -> Iterator[None]:
+    """跨进程 + 同进程线程安全的可重入文件锁（锁独立 .lock 旁路文件，不占用目标文件句柄）。"""
+    abs_target = os.path.abspath(str(target_path))
+    lock_path = f"{abs_target}.lock"
+    norm_key = os.path.normcase(lock_path)
+    parent = os.path.dirname(lock_path) or "."
+    os.makedirs(parent, exist_ok=True)
+
+    rlock = _get_thread_lock(norm_key)
+    tid = threading.get_ident()
+    depth_key = (tid, norm_key)
+
+    rlock.acquire()
+    fd: Optional[int] = None
+    acquired_outer = False
+    try:
+        cur_depth = _LOCK_DEPTH.get(depth_key, 0)
+        if cur_depth > 0:
+            _LOCK_DEPTH[depth_key] = cur_depth + 1
+        else:
+            flags = os.O_CREAT | os.O_RDWR
+            if hasattr(os, "O_BINARY"):
+                flags |= os.O_BINARY
+            fd = os.open(lock_path, flags, 0o666)
+            deadline = time.monotonic() + max(0.0, float(timeout))
+            while True:
+                try:
+                    _acquire_os_lock(fd)
+                    break
+                except OSError as exc:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"获取跨进程文件锁超时: {lock_path}") from exc
+                    time.sleep(0.015)
+            if os.fstat(fd).st_size == 0:
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    os.write(fd, b"0")
+                except OSError:
+                    pass
+            _LOCK_DEPTH[depth_key] = 1
+            acquired_outer = True
+
+        yield
+    finally:
+        if acquired_outer:
+            _LOCK_DEPTH.pop(depth_key, None)
+            if fd is not None:
+                try:
+                    _release_os_lock(fd)
+                except OSError:
+                    pass
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        else:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            cur_depth = _LOCK_DEPTH.get(depth_key, 0)
+            if cur_depth > 1:
+                _LOCK_DEPTH[depth_key] = cur_depth - 1
+            elif cur_depth == 1:
+                _LOCK_DEPTH.pop(depth_key, None)
+        rlock.release()
 
 
 class Vault:
@@ -364,17 +497,43 @@ class Vault:
     def save(self, path: str) -> None:
         directory = os.path.dirname(os.path.abspath(path)) or "."
         os.makedirs(directory, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(self.to_dict(), fh, ensure_ascii=False, indent=2)
-            os.replace(tmp, path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
+        with file_lock(path):
+            fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(self.to_dict(), fh, ensure_ascii=False, indent=2)
+                atomic_replace(tmp, path)
+            except BaseException:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+                raise
 
     @classmethod
     def load(cls, path: str) -> "Vault":
         with open(path, "r", encoding="utf-8") as fh:
             return cls(json.load(fh))
+
+    @classmethod
+    def load_locked(cls, path: str | Path, timeout: float = 15.0) -> "Vault":
+        p = str(path)
+        with file_lock(p, timeout=timeout):
+            if not os.path.isfile(p):
+                return cls()
+            return cls.load(p)
+
+    @classmethod
+    @contextmanager
+    def locked(
+        cls,
+        path: str | Path,
+        *,
+        save: bool = True,
+        timeout: float = 15.0,
+    ) -> Iterator["Vault"]:
+        """跨进程写事务上下文：获取锁 -> 读取最新磁盘文件 -> 业务修改 -> 原子替换写回 -> 释放锁。"""
+        p = str(path)
+        with file_lock(p, timeout=timeout):
+            vault = cls.load(p) if os.path.isfile(p) else cls()
+            yield vault
+            if save:
+                vault.save(p)

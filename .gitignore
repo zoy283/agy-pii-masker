@@ -1,6 +1,7 @@
 # 输出与临时产物
 out/
 .tmp/
+.desktop_data/
 *.log
 hook_debug.log
 
@@ -9,11 +10,13 @@ __pycache__/
 *.py[cod]
 *$py.class
 .venv/
+.venv-desktop/
 venv/
 
 # 映射库
 vault.json
 *.vault.json
+*.lock
 
 # 本机自定义地名扩展词库（按需本地放置）
 places.json
@@ -24,4 +27,6 @@ Thumbs.db
 ~$*
 
 whitelist.json
+blacklist.json
+desktop_state.json
 places.json
