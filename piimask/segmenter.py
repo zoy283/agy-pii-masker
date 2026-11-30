@@ -107,6 +107,18 @@ def is_word_aligned(text: str, start: int, end: int) -> bool:
     need_right = end < n and _is_cjk(text[end - 1]) and _is_cjk(text[end])
     if not need_left and not need_right:
         return True
+    # 超长文本使用局部窗口分词，保持 O(1) 边界判断开销
+    if n > 1024:
+        win_start = max(0, start - 32)
+        win_end = min(n, end + 32)
+        bounds = word_boundaries(text[win_start:win_end])
+        local_s = start - win_start
+        local_e = end - win_start
+        if need_left and local_s not in bounds:
+            return False
+        if need_right and local_e not in bounds:
+            return False
+        return True
     bounds = word_boundaries(text)
     if need_left and start not in bounds:
         return False

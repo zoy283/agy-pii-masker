@@ -19,7 +19,9 @@ import os
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
+
+from .segmenter import is_word_aligned, trim_leading_clauses
 
 CJK = "\u3400-\u4dbf\u4e00-\u9fff"
 Span = Tuple[int, int, str]
@@ -34,42 +36,70 @@ _PLUGIN_EXTRA_FILE = str(
 )
 
 # --- 村镇后缀规则 -----------------------------------------------------------
-#
-# 规则本身很松（2~4 个汉字 + 村/社区/镇/乡/街道），必须过滤三类误伤：
-#   1) 普通词：城镇、乡镇、家乡、水乡、所在街道 …
-#   2) 数量/指代词开头：一个乡镇、该村、这条街道 …
-#   3) 贪婪匹配吞到前面的行政区划字：嵊州市甘霖镇 → “州市甘霖镇”
 
-_GENERIC_RE = re.compile(rf"([{CJK}]{{2,4}})(村|社区|镇|乡|街道)")
+_GENERIC_RE = re.compile(rf"([{CJK}]{{2,8}})(村|社区|镇|乡|街道)")
 
 _NAME_STOP = {
     "农村", "乡村", "城镇", "乡镇", "小城", "家乡", "故乡", "他乡", "异乡", "梦乡",
     "水乡", "山乡", "侨乡", "全村", "本村", "该村", "邻村", "行政", "自然", "新村",
     "小区", "所在", "这条", "那条", "每条", "这个", "那个", "各个", "本地", "当地",
-    "一些", "偏僻", "偏远",
+    "一些", "偏僻", "偏远", "开源", "开发者", "地球", "度假", "海边度假", "特色小",
+    "工业重", "鱼米之", "返", "下", "回", "繁华", "商业", "步行", "该", "本", "新",
 }
-_QUANT = set("一二三四五六七八九十几每各本全某该这那哪些个")
+_PLACE_LEADING_STOPS = frozenset({
+    "迁至", "前往", "住在", "居住", "位于", "坐落", "来到", "到达", "离开",
+    "走访", "走访了", "巡查", "巡查了", "经过", "路过", "走过", "考察", "建设",
+    "践行", "入住", "活跃", "老街", "管理", "和", "与", "及", "在", "到", "去", "的",
+    "这条", "那条", "该", "本", "一个",
+})
+_QUANT = set("一二三四五六七八九十几每各本全某该这那哪些个条")
 _ADMIN_CHARS = set("省市区县州")
 _TAIL_STOP = (
     "家乡", "故乡", "他乡", "异乡", "梦乡", "水乡", "山乡", "侨乡",
-    "农村", "乡村", "城镇", "乡镇",
+    "农村", "乡村", "城镇", "乡镇", "返乡", "下乡", "回乡", "鱼米之乡",
     "行政村", "自然村", "示范村", "文明村", "空心村", "中心村", "城中村",
+    "地球村", "度假村", "开源社区", "开发者社区", "特色小镇", "工业重镇",
+    "繁华街道", "商业街道", "步行街道", "这条街道", "那条街道", "该镇", "邻村", "该村", "本村", "新兴街道",
 )
 
 
-def _generic_ok(match: "re.Match") -> bool:
-    name = match.group(1)
-    if name in _NAME_STOP:
-        return False
-    if any(w in name for w in ("偏僻", "偏远")):
-        return False
-    if name[0] in _QUANT:
-        return False
-    if any(ch in _ADMIN_CHARS for ch in name):
-        return False  # 吞到了前面的省市区县，说明起点不对
-    if match.group(0).endswith(_TAIL_STOP):
-        return False
-    return True
+def _extract_generic_place(match: "re.Match", text: str) -> Optional[Span]:
+    raw_name = match.group(1)
+    suffix = match.group(2)
+    start = match.start(1)
+    end = match.end()
+
+    # 若前缀包含省市区县字，仅截取最后一个行政字之后的部分（如“余杭区仓前” -> “仓前”），
+    # 避免误吞前序区县又保证不会因区县先脱敏导致二次脱敏非幂等。
+    last_admin = -1
+    for idx, ch in enumerate(raw_name):
+        if ch in _ADMIN_CHARS:
+            last_admin = idx
+    if last_admin != -1:
+        cut = last_admin + 1
+        raw_name = raw_name[cut:]
+        start += cut
+    if not raw_name:
+        return None
+
+    trimmed = trim_leading_clauses(raw_name, extra_stop_words=_PLACE_LEADING_STOPS)
+    if len(trimmed) < len(raw_name):
+        start += len(raw_name) - len(trimmed)
+        raw_name = trimmed
+    while raw_name and raw_name[0] in _QUANT:
+        raw_name = raw_name[1:]
+        start += 1
+    if not (2 <= len(raw_name) <= 5):
+        return None
+
+    full = raw_name + suffix
+    if raw_name in _NAME_STOP or any(w in raw_name for w in ("偏僻", "偏远", "开源", "开发", "地球", "度假", "特色", "重镇", "鱼米", "繁华", "商业", "步行")):
+        return None
+    if full.endswith(_TAIL_STOP) or full in _TAIL_STOP:
+        return None
+    if not is_word_aligned(text, start, end):
+        return None
+    return (start, end, "PLACE")
 
 
 # --- 懒加载首字分桶最长匹配索引 ---------------------------------------------
@@ -77,13 +107,13 @@ def _generic_ok(match: "re.Match") -> bool:
 
 def _load_terms() -> Set[str]:
     terms: Set[str] = set()
-    candidate_files = [_DATA_FILE, _EXTRA_FILE, _PLUGIN_EXTRA_FILE]
+    candidate_files = [(_DATA_FILE, True), (_EXTRA_FILE, False), (_PLUGIN_EXTRA_FILE, False)]
     env_places = os.environ.get("PII_MASKER_PLACES_PATH", "").strip()
     if env_places:
-        candidate_files.append(env_places)
+        candidate_files.append((env_places, False))
 
     seen_paths: Set[str] = set()
-    for fpath in candidate_files:
+    for fpath, is_builtin in candidate_files:
         if not fpath:
             continue
         norm = os.path.normcase(os.path.abspath(fpath))
@@ -99,8 +129,12 @@ def _load_terms() -> Set[str]:
                 for item in data:
                     if isinstance(item, str):
                         val = item.strip()
-                        if 2 <= len(val) <= 16:
-                            terms.add(val)
+                        if not (2 <= len(val) <= 16):
+                            continue
+                        # 内置全国地名库取消 2 字简称的无边界全篇裸扫，仅保留带行政区划后缀的全称
+                        if is_builtin and len(val) < 3 and val[-1] not in "省市区县镇乡州盟旗":
+                            continue
+                        terms.add(val)
         except Exception:
             pass
     return terms
@@ -136,7 +170,7 @@ def find_places(text: str) -> List[Span]:
             matched = 0
             for length in lengths:
                 end = i + length
-                if end <= n and text[i:end] in words:
+                if end <= n and text[i:end] in words and is_word_aligned(text, i, end):
                     out.append((i, end, "PLACE"))
                     matched = length
                     break
@@ -146,6 +180,7 @@ def find_places(text: str) -> List[Span]:
         i += 1
 
     for m in _GENERIC_RE.finditer(text):
-        if _generic_ok(m):
-            out.append((m.start(), m.end(), "PLACE"))
+        sp = _extract_generic_place(m, text)
+        if sp is not None:
+            out.append(sp)
     return out

@@ -8,6 +8,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import rules
 from .rules import Span, priority_of
+from .segmenter import is_common_non_name, is_word_aligned
 from .vault import Vault
 
 # 占位符匹配：宽容对待模型可能造成的“变形”（多空格、全角括号、单层方括号、转义反斜杠）
@@ -91,7 +92,9 @@ def resolve_spans(spans: Sequence[Span], text_len: int = 0) -> List[Span]:
     return chosen
 
 
-def _find_literal_bucket(text: str, term_to_type: Dict[str, str]) -> List[Span]:
+def _find_literal_bucket(
+    text: str, term_to_type: Dict[str, str], require_word_boundary: bool = False
+) -> List[Span]:
     """按首字分桶的最长匹配字面量扫描，自动避开文本中已有的占位符区间。"""
     if not text or not term_to_type:
         return []
@@ -129,7 +132,7 @@ def _find_literal_bucket(text: str, term_to_type: Dict[str, str]) -> List[Span]:
                 end = i + length
                 if end <= n and protected.find(1, i, end) == -1:
                     sub = text[i:end]
-                    if sub in words:
+                    if sub in words and (not require_word_boundary or is_word_aligned(text, i, end)):
                         out.append((i, end, term_to_type[sub]))
                         matched = length
                         break
@@ -138,6 +141,14 @@ def _find_literal_bucket(text: str, term_to_type: Dict[str, str]) -> List[Span]:
                 continue
         i += 1
     return out
+
+
+_VAULT_ALWAYS_TYPES = frozenset({
+    "CUSTOM", "IDCARD", "USCC", "TAXNO", "BANKCARD", "PHONE", "TEL", "EMAIL",
+    "PASSPORT", "PLATE", "PROPERTY", "LICENSE", "INVOICECODE", "INVOICENO",
+    "PROJCODE", "DOCNO", "TAXCODE", "SECRET", "IP", "SOCIAL",
+})
+_VAULT_LONG_TYPES = frozenset({"ORG", "TAXORG", "BANKNAME", "ADDRESS", "PROJECT"})
 
 
 class Masker:
@@ -190,6 +201,23 @@ class Masker:
                 continue
             if val in self.whitelist:
                 continue
+            # 仅高专指度词条参与跨句字面回灌，杜绝短姓名/短地名把普通词汇切碎或跨句污染
+            if ent_type in _VAULT_ALWAYS_TYPES:
+                pass
+            elif ent_type in _VAULT_LONG_TYPES:
+                if len(val) < 4:
+                    continue
+            elif ent_type == "PLACE":
+                if len(val) < 3 or val[-1] not in "省市区县镇乡州盟旗":
+                    continue
+            elif ent_type == "NAME":
+                if self.use_ner and len(val) <= 3:
+                    continue
+                if is_common_non_name(val):
+                    continue
+            else:
+                if len(val) < 4:
+                    continue
             term_map.setdefault(val, ent_type)
         return term_map
 
@@ -199,7 +227,7 @@ class Masker:
 
         if self.blacklist:
             bl_map = {w: "CUSTOM" for w in self.blacklist}
-            spans.extend(_find_literal_bucket(text, bl_map))
+            spans.extend(_find_literal_bucket(text, bl_map, require_word_boundary=False))
 
         if self.use_vault_terms:
             v_map = self._vault_term_map()
@@ -212,7 +240,7 @@ class Masker:
                             t = v_map[sub]
                     rewritten.append((s, e, t))
                 spans = rewritten
-                spans.extend(_find_literal_bucket(text, v_map))
+                spans.extend(_find_literal_bucket(text, v_map, require_word_boundary=True))
 
         if self.enabled is not None:
             spans = [s for s in spans if s[2] in self.enabled]
