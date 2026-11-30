@@ -112,7 +112,7 @@ _ID_WEIGHTS = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
 _ID_CHECK = "10X98765432"
 _PROVINCE = set(range(11, 16)) | {21, 22, 23} | set(range(31, 38)) | set(range(41, 47)) | {
     50, 51, 52, 53, 54
-} | set(range(61, 66)) | {71, 81, 82}
+} | set(range(61, 66)) | {71, 81, 82, 83}
 
 
 def _valid_date(y: int, m: int, d: int) -> bool:
@@ -141,9 +141,9 @@ def id_card_valid(s: str) -> bool:
 
 @lru_cache(maxsize=8192)
 def id_card_struct_ok(s: str) -> bool:
-    """只校验结构（省份 + 生日），不校验位 —— 用于“写错一位但仍像身份证”的情况。"""
+    """只校验结构（省份 + 生日 + 末位字符合法），不校验位 —— 用于“写错一位但仍像身份证”的情况。"""
     s = s.strip().upper()
-    if len(s) != 18 or not s[:17].isdigit():
+    if len(s) != 18 or not s[:17].isdigit() or s[17] not in "0123456789X":
         return False
     if int(s[:2]) not in _PROVINCE:
         return False
@@ -216,43 +216,90 @@ def luhn_ok(digits: str) -> bool:
 # 长串字母数字：身份证 / 统一社会信用代码 / 银行卡 / 老税号统一在这里分流，
 # 一次扫描完成，比每种编号各扫一遍快一个数量级。
 _IDENT_RE = re.compile(r"(?<![0-9A-Za-z])([0-9A-Za-z]{15,20})(?![0-9A-Za-z])")
+_IDCARD_SPACED_RE = re.compile(r"(?<![0-9A-Za-z])(\d{6}[ \-]\d{8}[ \-]\d{3}[\dXx])(?![0-9A-Za-z])")
+_IDENT_NON_PII_PREFIX_RE = re.compile(
+    r"(?:电商订单号|支付订单|订单号|订单|系统流水号|结算流水号|流水号|批次号|物流跟踪号|运单号|跟踪号)\s*[:：为是]?\s*$"
+)
+_IDENT_PII_PREFIX_RE = re.compile(
+    r"(?:身份证号?|证件号码?|公民身份号码|统一社会信用代码|信用代码|银行卡号?|卡号|银行账号|对公账户|账号)\s*[:：为是]?\s*$"
+)
+_CORP_ACCT_LABEL_RE = re.compile(
+    r"(?:银行账号|对公基本户账号|基本户账号|对公账户|一般户账号|一般户|收款账号|付款账号|账户号|账号)\s*(?:[:：]\s*|为\s*)(\d{10,25})(?!\d)"
+)
 
 _PHONE_RE = re.compile(
-    r"(?<![\dA-Za-z])(?:\+?86[ \-]?)?1[3-9]\d[ \-]?\d{4}[ \-]?\d{4}(?!\d)"
+    r"(?<![\d.])(?:(?:\(\+?86\)|(?:\+|00)86)[ \-－.]?)?"
+    r"(?:1[3-9]\d[ \-－—.]?\d{4}[ \-－—.]?\d{4}|1[3-9]\d{2}[ \-－—.]\d{3}[ \-－—.]\d{4}|[１][３-９][０-９]{9})(?![\d０-９])"
 )
-_TEL_RE = re.compile(r"(?<![\dA-Za-z])0\d{2,3}[ \-－]?\d{7,8}(?:[ \-转]\d{1,5})?(?!\d)")
-_EMAIL_RE = re.compile(r"(?<![\w.%+\-])[\w.%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}(?![\w\-])")
+_PHONE_ALPHA_OK = ("tel", "phone", "mob", "mobile", "cell", "call")
+_PHONE_NON_PII_SUFFIX = set("元万件个台吨米克升条批")
+
+_TEL_PAREN_RE = re.compile(r"[(（](0\d{2,3})[)）][ \-－]?(\d{7,8})(?:[\-－转](\d{1,6}))?(?!\d)")
+_TEL_STD_RE = re.compile(r"(?<![\dA-Za-z])(0\d{2,3})([ \-－]?)(\d{7,8})(?:([\-－转])(\d{1,6}))?(?!\d)")
+_TEL_NON_PII_PREFIX_RE = re.compile(
+    r"(?:发票代码|单据代码|代码|单号|流水号|订单号|版本号|版本|编号|税号)\s*[:：为是]?\s*$"
+)
+
+_EMAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9_.%+\-])[A-Za-z0-9_.%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9_\-])"
+)
 _IP_RE = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+_IP_NON_PII_PREFIX_RE = re.compile(r"(?:版本号?|第|编号)\s*[:：]?\s*$")
+
+_PLATE_PROVINCES = "京津冀晋蒙辽吉黑沪苏浙皖闽赣鲁豫鄂湘粤桂琼渝川贵云藏陕甘青宁新"
 _PLATE_RE = re.compile(
-    r"(?<![A-Za-z0-9])([京津冀晋蒙辽吉黑沪苏浙皖闽赣鲁豫鄂湘粤桂琼渝川贵云藏陕甘青宁新]"
-    r"[A-HJ-NP-Z][A-HJ-NP-Z0-9]{4,5}[A-HJ-NP-Z0-9挂学警港澳])(?![A-Za-z0-9])"
+    rf"(?<![A-Za-z0-9])([{_PLATE_PROVINCES}][A-HJ-NP-Za-hj-np-z][·•・ \-]?"
+    rf"[A-HJ-NP-Za-hj-np-z0-9]{{4,5}}[A-HJ-NP-Za-hj-np-z0-9挂学警港澳]"
+    rf"|使\d{{6}}|WJ[{_PLATE_PROVINCES}]\d{{5}})(?![A-Za-z0-9])"
 )
+_PLATE_NON_PII_PREFIX_RE = re.compile(r"(?:设备批次|批次|传感器|设备型号|型号|规格|产品|编号)\s*[:：]?\s*$")
+
 _PASSPORT_RE = re.compile(r"(?<![A-Za-z0-9])([EG]\d{8}|E[A-HJ-NP-Z]\d{7})(?![A-Za-z0-9])")
+_PASSPORT_LABEL_RE = re.compile(
+    r"(?:护照号?|护照号码|外交护照|外交|公务护照|公务)(?:护照|号码?)?\s*(?:[:：]\s*|为\s*)?([A-Za-z]{1,2}\d{7,8})(?![A-Za-z0-9])"
+)
+_PASSPORT_NON_PII_PREFIX_RE = re.compile(r"(?:设备型号|型号|批次|零件号|物料|产品|编号|订单)\s*[:：]?\s*$")
+
 _SOCIAL_RE = re.compile(
-    r"(?:微信|weixin|wechat|WeChat|QQ|qq|钉钉)\s*(?:号|ID|id)?\s*[:：]\s*"
-    r"([A-Za-z][A-Za-z0-9_\-]{4,19}|\d{5,12})"
+    r"(?<![A-Za-z0-9_])(?:企业微信|微信号?|weixin|wechat|WeChat|wx|WX|QQ号?|qq号?|钉钉(?:ID|id)?|抖音号?)\s*"
+    r"(?:号|ID|id)?\s*(?:[:：]\s*|为\s*|\s*)"
+    r"([A-Za-z_][A-Za-z0-9_\-]{4,31}|\d{5,12})(?![A-Za-z0-9_])"
 )
 
 # 密钥类：先用子串预筛，命中才跑正则（绝大多数文档不含这些词）
 _SECRET_KEYS = (
     "password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "api-key",
     "access_key", "access-key", "private_key", "client_secret", "app_secret",
+    "secret_key", "api_secret", "bearer", "密码", "密钥", "秘钥", "口令", "授权码",
 )
 _SECRET_KW_RE = re.compile(
-    r"(?i)\b(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|"
-    r"private[_-]?key|client[_-]?secret|app[_-]?secret)\b\s*[:=]\s*"
-    r"[\"']?([^\s\"'，,;；]{4,200})"
+    r"(?i)(?:[\"']?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|"
+    r"private[_-]?key|client[_-]?secret|app[_-]?secret|[A-Za-z0-9_]+_(?:secret|key|token))[\"']?)"
+    r"\s*[:=]\s*(?:\"([^\"\r\n]{4,200})\"|'([^'\r\n]{4,200})'|([^\s\"'，,。;；]{4,200}))"
 )
+_SECRET_CN_RE = re.compile(
+    r"(?:登录密码|初始密码|密码|密钥|秘钥|口令|授权码)\s*[:：]\s*"
+    r"(?:\"([^\"\r\n]{4,128})\"|'([^'\r\n]{4,128})'|([^\s\"'，,。;；]{4,128}))"
+)
+_SECRET_BEARER_RE = re.compile(r"(?i)\bBearer\s+([A-Za-z0-9._\-]{12,256})")
 _SECRET_FMT_RE = re.compile(
     r"\b(sk-[A-Za-z0-9_\-]{16,}"
     r"|AKIA[0-9A-Z]{16}"
-    r"|ghp_[A-Za-z0-9]{20,}"
+    r"|LTAI[0-9A-Za-z]{16,}"
+    r"|AIza[0-9A-Za-z_\-]{28,}"
+    r"|gh[pou]_[A-Za-z0-9]{20,}"
+    r"|xox[baprs]-[A-Za-z0-9\-]{10,}"
     r"|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})"
 )
 _SECRET_PEM_RE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S
 )
-_SECRET_FMT_HINTS = ("sk-", "AKIA", "ghp_", "eyJ")
+_SECRET_FMT_HINTS = ("sk-", "AKIA", "LTAI", "AIza", "ghp_", "gho_", "ghu_", "xox", "eyJ")
+_SECRET_PLACEHOLDERS = frozenset({
+    "null", "none", "true", "false", "n/a", "na", "redacted", "example", "xxx",
+    "必填", "必填项", "选填", "无", "暂无", "用于身份验证", "请向管理员申请",
+    "your_api_key_here", "your_secret_here", "changeme", "placeholder",
+})
 
 
 # ---------------------------------------------------------------------------
@@ -260,7 +307,16 @@ _SECRET_FMT_HINTS = ("sk-", "AKIA", "ghp_", "eyJ")
 # ---------------------------------------------------------------------------
 
 
-_BANKCARD_GROUPED_RE = re.compile(r"(?<![\dA-Za-z])(\d{4}(?:[ \-]\d{4}){3}(?:[ \-]\d{1,3})?)(?![\dA-Za-z])")
+_BANKCARD_GROUPED_RE = re.compile(
+    r"(?<![\dA-Za-z])(\d{4}(?:[ \-\u3000]\d{3,6}){2,4}(?:[ \-\u3000]\d{1,9})?)(?![\dA-Za-z])"
+)
+
+
+def _has_non_pii_id_prefix(text: str, start: int) -> bool:
+    ctx = text[max(0, start - 12):start]
+    if _IDENT_PII_PREFIX_RE.search(ctx):
+        return False
+    return _IDENT_NON_PII_PREFIX_RE.search(ctx) is not None
 
 
 def find_identifiers(text: str) -> List[Span]:
@@ -270,39 +326,86 @@ def find_identifiers(text: str) -> List[Span]:
         s = m.group(1)
         n = len(s)
         st, en = m.span(1)
+        non_pii = _has_non_pii_id_prefix(text, st)
         if n == 18:
             if id_card_valid(s):
-                out.append((st, en, "IDCARD"))
+                if not non_pii:
+                    out.append((st, en, "IDCARD"))
                 continue
             if uscc_valid(s):
-                out.append((st, en, "USCC"))
+                if not non_pii:
+                    out.append((st, en, "USCC"))
                 continue
-            if s.isdigit() and id_card_struct_ok(s):
-                out.append((st, en, "IDCARD"))
+            if id_card_struct_ok(s):
+                if not non_pii:
+                    out.append((st, en, "IDCARD"))
                 continue
             if uscc_struct_ok(s):
-                out.append((st, en, "USCC"))
+                if not non_pii:
+                    out.append((st, en, "USCC"))
                 continue
         if n == 15 and s.isdigit():
-            if id15_valid(s):
+            if id15_valid(s) and not non_pii:
                 out.append((st, en, "IDCARD"))
             continue
         if n >= 16 and s.isdigit() and luhn_ok(s):
-            out.append((st, en, "BANKCARD"))
+            if not non_pii:
+                out.append((st, en, "BANKCARD"))
+    for m in _IDCARD_SPACED_RE.finditer(text):
+        raw_id = m.group(1)
+        clean_id = re.sub(r"[ \-]", "", raw_id)
+        if id_card_valid(clean_id) or id_card_struct_ok(clean_id):
+            out.append((m.start(1), m.end(1), "IDCARD"))
     for m in _BANKCARD_GROUPED_RE.finditer(text):
         raw_card = m.group(1)
-        digits = re.sub(r"[ \-]", "", raw_card)
+        digits = re.sub(r"[ \-\u3000]", "", raw_card)
         if 16 <= len(digits) <= 19 and digits.isdigit() and luhn_ok(digits):
-            out.append((m.start(1), m.end(1), "BANKCARD"))
+            if not _has_non_pii_id_prefix(text, m.start(1)):
+                out.append((m.start(1), m.end(1), "BANKCARD"))
+    for m in _CORP_ACCT_LABEL_RE.finditer(text):
+        out.append((m.start(1), m.end(1), "BANKCARD"))
     return out
 
 
 def find_phones(text: str) -> List[Span]:
-    return [(m.start(), m.end(), "PHONE") for m in _PHONE_RE.finditer(text)]
+    out: List[Span] = []
+    n = len(text)
+    for m in _PHONE_RE.finditer(text):
+        st, en = m.span()
+        if st > 0 and text[st - 1].isalpha():
+            prefix = text[max(0, st - 8):st].lower()
+            if not any(prefix.endswith(k) for k in _PHONE_ALPHA_OK):
+                continue
+        if en < n and text[en] in _PHONE_NON_PII_SUFFIX:
+            ctx = text[max(0, st - 12):st]
+            if not any(w in ctx for w in ("手机", "电话", "联系", "电：", "tel", "TEL")):
+                continue
+        out.append((st, en, "PHONE"))
+    return out
+
+
+def _valid_area_code(area: str) -> bool:
+    if len(area) == 3:
+        return area == "010" or (area.startswith("02") and area[2].isdigit())
+    if len(area) == 4:
+        return area[1] in "3456789"
+    return False
 
 
 def find_tels(text: str) -> List[Span]:
-    return [(m.start(), m.end(), "TEL") for m in _TEL_RE.finditer(text)]
+    out: List[Span] = []
+    for m in _TEL_PAREN_RE.finditer(text):
+        area = m.group(1)
+        if _valid_area_code(area):
+            out.append((m.start(), m.end(), "TEL"))
+    for m in _TEL_STD_RE.finditer(text):
+        area, sep, _body = m.group(1), m.group(2), m.group(3)
+        if not _valid_area_code(area):
+            continue
+        if not sep and _TEL_NON_PII_PREFIX_RE.search(text[max(0, m.start() - 12):m.start()]):
+            continue
+        out.append((m.start(), m.end(), "TEL"))
+    return out
 
 
 def find_emails(text: str) -> List[Span]:
@@ -311,22 +414,49 @@ def find_emails(text: str) -> List[Span]:
 
 def find_ips(text: str) -> List[Span]:
     out: List[Span] = []
+    n = len(text)
     for m in _IP_RE.finditer(text):
+        st, en = m.span()
+        if st > 0 and text[st - 1] in "vV":
+            continue
+        ctx_l = text[max(0, st - 6):st]
+        if _IP_NON_PII_PREFIX_RE.search(ctx_l):
+            continue
+        if en < n and text[en] == "条" and "第" in ctx_l:
+            continue
         parts = m.group(0).split(".")
         if all(0 <= int(p) <= 255 for p in parts):
-            out.append((m.start(), m.end(), "IP"))
+            out.append((st, en, "IP"))
     return out
 
 
 def find_plates(text: str) -> List[Span]:
-    return [(m.start(1), m.end(1), "PLATE") for m in _PLATE_RE.finditer(text)]
+    out: List[Span] = []
+    for m in _PLATE_RE.finditer(text):
+        st = m.start(1)
+        ctx = text[max(0, st - 8):st]
+        if _PLATE_NON_PII_PREFIX_RE.search(ctx) and "车牌" not in ctx and "牌照" not in ctx:
+            continue
+        out.append((st, m.end(1), "PLATE"))
+    return out
 
 
 def find_passports(text: str) -> List[Span]:
     out: List[Span] = []
     for m in _PASSPORT_RE.finditer(text):
-        # 只有明显像护照（E/G + 8 位）或带上下文的才命中，避免误伤编号
-        out.append((m.start(1), m.end(1), "PASSPORT"))
+        val = m.group(1)
+        st = m.start(1)
+        ctx = text[max(0, st - 8):st]
+        has_label = "护照" in ctx
+        if not has_label:
+            if (val.startswith("E20") or val.startswith("G20")) and val[1:].isdigit():
+                continue
+            if _PASSPORT_NON_PII_PREFIX_RE.search(ctx):
+                continue
+        out.append((st, m.end(1), "PASSPORT"))
+    if "护照" in text or "外交" in text or "公务" in text:
+        for m in _PASSPORT_LABEL_RE.finditer(text):
+            out.append((m.start(1), m.end(1), "PASSPORT"))
     return out
 
 
@@ -334,7 +464,19 @@ def find_social(text: str) -> List[Span]:
     return [(m.start(1), m.end(1), "SOCIAL") for m in _SOCIAL_RE.finditer(text)]
 
 
-_SECRET_URI_RE = re.compile(r"://[^/\s:@]{1,64}:([^/\s@]{3,128})@")
+_SECRET_URI_RE = re.compile(r"://[^/\s:@]{1,64}:([^/\s]{3,128})@(?=[A-Za-z0-9.\-:\[\]]+)")
+
+
+def _is_placeholder_secret(val: str, key_hint: str = "") -> bool:
+    v = val.strip()
+    if len(v) < 4:
+        return True
+    low = v.lower().rstrip("。.,;；")
+    if low in _SECRET_PLACEHOLDERS:
+        return True
+    if key_hint == "token" and v.isdigit() and len(v) <= 6:
+        return True
+    return False
 
 
 def find_secrets(text: str) -> List[Span]:
@@ -342,7 +484,29 @@ def find_secrets(text: str) -> List[Span]:
     lower = text.lower()
     if any(k in lower for k in _SECRET_KEYS):
         for m in _SECRET_KW_RE.finditer(text):
-            out.append((m.start(1), m.end(1), "SECRET"))
+            for g in (1, 2, 3):
+                val = m.group(g)
+                if val is not None:
+                    if g == 3 and not is_token(val):
+                        val = val.rstrip("]}")
+                    if is_token(val) or val.startswith("[["):
+                        break
+                    key_ctx = m.group(0).split(":", 1)[0].split("=", 1)[0].strip(" \"'").lower()
+                    if not _is_placeholder_secret(val, key_hint=key_ctx):
+                        out.append((m.start(g), m.start(g) + len(val), "SECRET"))
+                    break
+        for m in _SECRET_CN_RE.finditer(text):
+            for g in (1, 2, 3):
+                val = m.group(g)
+                if val is not None:
+                    if is_token(val) or val.startswith("[["):
+                        break
+                    if not _is_placeholder_secret(val):
+                        out.append((m.start(g), m.end(g), "SECRET"))
+                    break
+        if "bearer" in lower:
+            for m in _SECRET_BEARER_RE.finditer(text):
+                out.append((m.start(1), m.end(1), "SECRET"))
     if any(h in text for h in _SECRET_FMT_HINTS):
         for m in _SECRET_FMT_RE.finditer(text):
             out.append((m.start(1), m.end(1), "SECRET"))
@@ -665,8 +829,9 @@ def find_addresses(text: str) -> List[Span]:
 # 开户行 / 老税号
 # ---------------------------------------------------------------------------
 
-_BANK_LABEL_RE = re.compile(r"(?:开户行|开户银行|银行名称|收款银行|开户机构)\s*(?:[:：]\s*|\s{2,})")
-_BANK_VALUE_RE = re.compile(rf"[{CJK}A-Za-z0-9（）()·]{{2,30}}")
+_BANK_LABEL_RE = re.compile(r"(?:开户行|开户银行|银行名称|收款银行|开户机构)\s*(?:[:：]\s*|为\s*|[ \t]+)")
+_BANK_VALUE_RE = re.compile(rf"[{CJK}A-Za-z0-9（）()·\-/]{{2,50}}")
+_BANK_PLACEHOLDERS = frozenset({"见附件", "见附件一", "见附件二", "暂无", "无", "同上", "略", "待补充"})
 
 
 def find_bank_names(text: str) -> List[Span]:
@@ -675,14 +840,14 @@ def find_bank_names(text: str) -> List[Span]:
         vm = _BANK_VALUE_RE.match(text, m.end())
         if not vm:
             continue
-        val = re.split(r"(?:的|为|是|，|,|。|;|；|\n)", vm.group(0))[0]
-        if 2 <= len(val) <= 30:
+        val = re.split(r"(?:的|为|是|，|,|。|;|；|\n|账号|户名|地址|电话|手机|税号)", vm.group(0))[0].strip()
+        if 2 <= len(val) <= 45 and val not in _BANK_PLACEHOLDERS:
             out.append((m.end(), m.end() + len(val), "BANKNAME"))
     return out
 
 
-_TAXNO_LABEL_RE = re.compile(r"(?:纳税人识别号|税号|税务登记号)\s*(?:[:：]\s*|\s{2,})")
-_TAXNO_VALUE_RE = re.compile(r"([0-9A-Z]{15,20})")
+_TAXNO_LABEL_RE = re.compile(r"(?:纳税人识别号|老税号|税号|税务登记号)\s*(?:[:：]\s*|为\s*|是\s*|[ \t]+)")
+_TAXNO_VALUE_RE = re.compile(r"([0-9A-Za-z]{15,20})")
 
 
 def find_tax_numbers(text: str) -> List[Span]:
@@ -695,7 +860,7 @@ def find_tax_numbers(text: str) -> List[Span]:
         if len(raw) == 18 and uscc_valid(raw):
             continue  # 已由 USCC 规则覆盖
         if len(raw) >= 15:
-            out.append((m.start(1), m.end(1), "TAXNO"))
+            out.append((vm.start(1), vm.end(1), "TAXNO"))
     return out
 
 
@@ -735,7 +900,7 @@ def find_tax_orgs(text: str) -> List[Span]:
 
 
 _TAXCODE_LABEL_RE = re.compile(
-    r"(?:税务机关代码|税务机构代码|税务机关编码|税务代码|税务机关统一代码)\s*[:：]?\s*"
+    r"(?:税务机关代码|税务机构代码|税务机关编码|税务代码|税务机关统一代码)\s*(?:[:：]\s*|为\s*)?"
 )
 _TAXCODE_VALUE_RE = re.compile(r"[0-9A-Z]{6,20}")
 
@@ -755,55 +920,77 @@ _PROPERTY_LABELS = (
     "房产编号", "房源编号", "税源编号", "土地编号", "不动产编号",
 )
 _PROPERTY_LABEL_RE = re.compile(
-    r"(?:" + "|".join(sorted(_PROPERTY_LABELS, key=len, reverse=True)) + r")\s*[:：]?\s*"
+    r"(?:" + "|".join(sorted(_PROPERTY_LABELS, key=len, reverse=True)) + r")\s*(?:[:：]\s*|为\s*)?"
 )
-_PROPERTY_VALUE_RE = re.compile(rf"[{CJK}0-9A-Za-z（）()\-—第号]{{4,40}}")
+_PROPERTY_VALUE_RE = re.compile(rf"[{CJK}0-9A-Za-z（）()〔〕\-—第号]{{4,40}}")
 _PROPERTY_GENERIC_RE = re.compile(
-    rf"[{CJK}]{{0,6}}[(（]\d{{4}}[)）][{CJK}]{{0,12}}不动产权第?\s*\d{{1,12}}\s*号"
+    rf"[{CJK}]{{0,6}}[(（〔]\d{{4}}[)）〕][{CJK}]{{0,12}}不动产权第?\s*\d{{1,12}}\s*号"
+)
+_PROPERTY_FC_GENERIC_RE = re.compile(
+    rf"[{CJK}]{{1,4}}房权证[{CJK}]{{1,6}}字第\s*\d{{3,12}}\s*号"
 )
 # 房产/税源编号：F33068320240008241、T330683...
 _PROPERTY_CODE_RE = re.compile(r"(?<![0-9A-Za-z])([FT]\d{17})(?![0-9A-Za-z])")
+_PROPERTY_NON_PII_PREFIX_RE = re.compile(r"(?:电商订单|物流单|运单|订单|单号)\s*$")
 
 
 def find_property_numbers(text: str) -> List[Span]:
     out: List[Span] = []
-    # 先用子串预筛，普通文档直接跳过两条正则
-    if "证号" in text or "不动产权" in text or "房产证" in text or "编号" in text:
+    # 先用子串预筛，普通文档直接跳过
+    if "证号" in text or "不动产权" in text or "房产证" in text or "房权证" in text or "编号" in text:
         for m in _PROPERTY_LABEL_RE.finditer(text):
             vm = _PROPERTY_VALUE_RE.match(text, m.end())
             if not vm:
                 continue
             val = vm.group(0).rstrip("。，,;；、")
-            if len(val) >= 4:
+            # 若开头就是 F/T + 17 位编码（如 F33068320240008241及不动产权证号...），仅取编码本身
+            m_ft = _PROPERTY_CODE_RE.match(val)
+            if m_ft:
+                val = m_ft.group(1)
+            else:
+                # 遇到“第001号已抵押给银行”这类，在“号”后立即截断
+                m_hao = re.search(r"第\s*\d{1,12}\s*号", val)
+                if m_hao and m_hao.end() < len(val):
+                    val = val[:m_hao.end()]
+            if len(val) >= 4 and re.search(r"\d", val):
                 out.append((m.end(), m.end() + len(val), "PROPERTY"))
     if "不动产权" in text:
         for m in _PROPERTY_GENERIC_RE.finditer(text):
             out.append((m.start(), m.end(), "PROPERTY"))
+    if "房权证" in text:
+        for m in _PROPERTY_FC_GENERIC_RE.finditer(text):
+            out.append((m.start(), m.end(), "PROPERTY"))
     for m in _PROPERTY_CODE_RE.finditer(text):
+        ctx = text[max(0, m.start(1) - 6):m.start(1)]
+        if _PROPERTY_NON_PII_PREFIX_RE.search(ctx):
+            continue
         out.append((m.start(1), m.end(1), "PROPERTY"))
     return out
 
 
 _LICENSE_LABEL_RE = re.compile(
     r"(?:许可证号|许可证编号|许可证号码|经营许可证号|营业执照号|营业执照注册号|"
-    r"资质证书号|备案号|批准文号)\s*[:：]?\s*"
+    r"资质证书号|备案号|批准文号)\s*(?:[:：]\s*|为\s*)?"
 )
-_LICENSE_VALUE_RE = re.compile(r"[0-9A-Za-z\-（）()／/]{5,30}")
+_LICENSE_VALUE_RE = re.compile(rf"[{CJK}0-9A-Za-z\-（）()／/]{{5,32}}")
 
 
 def find_licenses(text: str) -> List[Span]:
     out: List[Span] = []
     for m in _LICENSE_LABEL_RE.finditer(text):
         vm = _LICENSE_VALUE_RE.match(text, m.end())
-        if vm:
-            out.append((vm.start(), vm.end(), "LICENSE"))
+        if not vm:
+            continue
+        val = re.split(r"[，,。;；、\s]", vm.group(0))[0]
+        if len(val) >= 5 and re.search(r"\d{4,}", val):
+            out.append((vm.start(), vm.start() + len(val), "LICENSE"))
     return out
 
 
-_INVOICE_CODE_LABEL_RE = re.compile(r"发票代码\s*[:：]?\s*")
+_INVOICE_CODE_LABEL_RE = re.compile(r"(?:发票代码)\s*(?:[:：]\s*|为\s*)?")
 _INVOICE_CODE_VALUE_RE = re.compile(r"\d{10,12}")
-_INVOICE_NO_LABEL_RE = re.compile(r"发票号码\s*[:：]?\s*")
-_INVOICE_NO_VALUE_RE = re.compile(r"\d{8,20}")
+_INVOICE_NO_LABEL_RE = re.compile(r"(?:发票号码|发票号|税票号码)\s*(?:[:：]\s*|为\s*)?")
+_INVOICE_NO_VALUE_RE = re.compile(r"(?:\d{8,20}|\d{4}(?: \d{4}){4})")
 
 
 def find_invoice_numbers(text: str) -> List[Span]:
@@ -820,7 +1007,7 @@ def find_invoice_numbers(text: str) -> List[Span]:
 
 
 _PROJCODE_LABEL_RE = re.compile(
-    r"(?:投资项目代码|项目代码|项目编码|发改立项代码|立项代码)\s*[:：]?\s*"
+    r"(?:投资项目代码|项目代码|项目编码|发改立项代码|立项代码)\s*(?:[:：]\s*|为\s*)?"
 )
 _PROJCODE_VALUE_RE = re.compile(r"[0-9A-Za-z\-—/]{8,40}")
 # 全国投资项目在线审批监管平台代码：2017-330000-70-03-088760
@@ -843,7 +1030,8 @@ def find_project_codes(text: str) -> List[Span]:
 _PROJECT_LABEL_RE = re.compile(
     r"(?:项目名称|工程名称|建设项目名称|用地项目名称)\s*[:：]\s*"
 )
-_PROJECT_VALUE_RE = re.compile(rf"[{CJK}A-Za-z0-9（）()·\-]{{2,40}}")
+_PROJECT_VALUE_RE = re.compile(rf"[{CJK}A-Za-z0-9（）()·\-、]{{2,45}}")
+_PROJECT_STOP_RE = re.compile(r"(?:已于|已经|将于|拟于|位于|通过验收|已通过|、$)")
 
 
 def find_projects(text: str) -> List[Span]:
@@ -851,16 +1039,28 @@ def find_projects(text: str) -> List[Span]:
     for m in _PROJECT_LABEL_RE.finditer(text):
         vm = _PROJECT_VALUE_RE.match(text, m.end())
         if vm:
-            out.append((vm.start(), vm.end(), "PROJECT"))
+            val = vm.group(0)
+            sm = _PROJECT_STOP_RE.search(val)
+            if sm:
+                val = val[:sm.start()]
+            val = val.rstrip("、")
+            if len(val) >= 2:
+                out.append((vm.start(), vm.start() + len(val), "PROJECT"))
     return out
 
 
-# 公文文号：嵊州税甘通〔2025〕2021号、京财税〔2024〕第15号
+# 公文文号：嵊州税甘通〔2025〕2021号、京财税【2024】15号、京财税〔2024〕第15号
 _DOCNO_TAIL_RE = re.compile(
-    rf"[〔\[［(（]\s*(\d{{4}})\s*[〕\]］)）]\s*第?\s*(\d{{1,6}})\s*号"
+    rf"[〔\[［【(（]\s*(\d{{4}})\s*[〕\]］】)）]\s*第?\s*(\d{{1,6}})\s*号"
 )
 _DOCNO_STOP_CHARS = set("，,。;；：:、 \t\r\n（）()《》【】“”\"'")
-_DOCNO_STOP_WORDS = ("送达", "印发", "下发", "收到", "依据", "根据", "文号", "编号", "为", "于", "由", "经", "向", "在", "的")
+_DOCNO_STOP_WORDS = (
+    "关于", "按照", "依照", "详见", "送达", "印发", "下发", "收到", "依据", "根据",
+    "文号", "编号", "及", "与", "和", "为", "于", "由", "经", "向", "在", "的",
+)
+_DOCNO_GENERIC_PREFIX = frozenset({
+    "合同", "附件", "产品批次", "批次", "条款", "表格", "附表", "协议", "清单",
+})
 
 
 def find_doc_numbers(text: str) -> List[Span]:
@@ -868,15 +1068,26 @@ def find_doc_numbers(text: str) -> List[Span]:
     for m in _DOCNO_TAIL_RE.finditer(text):
         s = m.start()
         i = s
-        while i > 0 and s - i < 10 and text[i - 1] not in _DOCNO_STOP_CHARS:
+        while i > 0 and s - i < 18 and text[i - 1] not in _DOCNO_STOP_CHARS:
             i -= 1
         prefix = text[i:s]
-        for w in _DOCNO_STOP_WORDS:
-            if prefix.startswith(w) and len(prefix) > len(w):
-                prefix = prefix[len(w):]
-                i += len(w)
-                break
-        if len(prefix) < 2:
+        # 先截断落在前缀内部的连接/动词停用词（如“...税务所下发杭税西通” -> “杭税西通”）
+        for w in ("关于", "按照", "依照", "详见", "送达", "印发", "下发", "收到", "依据", "根据", "文号", "编号"):
+            pos = prefix.rfind(w)
+            if pos != -1 and pos + len(w) < len(prefix):
+                delta = pos + len(w)
+                prefix = prefix[delta:]
+                i += delta
+        changed = True
+        while changed and prefix:
+            changed = False
+            for w in _DOCNO_STOP_WORDS:
+                if prefix.startswith(w) and len(prefix) > len(w):
+                    prefix = prefix[len(w):]
+                    i += len(w)
+                    changed = True
+                    break
+        if len(prefix) < 2 or prefix in _DOCNO_GENERIC_PREFIX:
             continue
         out.append((i, m.end(), "DOCNO"))
     return out

@@ -23,7 +23,7 @@ TOKEN_SINGLE_RE = re.compile(
 
 # 残留审计用的“宽松”规则：不校验校验位，只用于发现“可能没脱干净”的痕迹
 _AUDIT_ALNUM = re.compile(r"(?<![\dA-Za-z])([0-9A-Za-z]{11,19})(?![\dA-Za-z])")
-_AUDIT_EMAIL = re.compile(r"[\w.%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_AUDIT_EMAIL = re.compile(r"[A-Za-z0-9_.%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 
 
 def iter_tokens(text: str):
