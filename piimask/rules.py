@@ -230,7 +230,7 @@ _CORP_ACCT_LABEL_RE = re.compile(
 
 _PHONE_RE = re.compile(
     r"(?<![\d.])(?:(?:\(\+?86\)|(?:\+|00)86)[ \-－.]?)?"
-    r"(?:1[3-9]\d[ \-－—.]?\d{4}[ \-－—.]?\d{4}|1[3-9]\d{2}[ \-－—.]\d{3}[ \-－—.]\d{4}|[１][３-９][０-９]{9})(?![\d０-９])"
+    r"(?:1[3-9]\d{9}|1[3-9]\d([ \-－—.])\d{4}\1\d{4}|1[3-9]\d{2}([ \-－—.])\d{3}\2\d{4}|[１][３-９][０-９]{9})(?![\d０-９])"
 )
 _PHONE_ALPHA_OK = ("tel", "phone", "mob", "mobile", "cell", "call")
 _PHONE_NON_PII_SUFFIX = set("元万件个台吨米克升条批")
@@ -324,6 +324,10 @@ def _has_non_pii_id_prefix(text: str, start: int) -> bool:
     return _IDENT_NON_PII_PREFIX_RE.search(ctx) is not None
 
 
+_IDCARD_PERMIT_RIGHT_RE = re.compile(r"许可证|施工许可|规划许可|预售许可")
+_IDCARD_PERMIT_LEFT_RE = re.compile(r"(?:施工|规划|预售|工程)许可证?(?:编号|号码)?\s*(?:为|[:：])?\s*$")
+
+
 def find_identifiers(text: str) -> List[Span]:
     """一次扫描，按长度与校验位分流身份证 / 统一社会信用代码 / 银行卡。"""
     out: List[Span] = []
@@ -342,7 +346,7 @@ def find_identifiers(text: str) -> List[Span]:
                     out.append((st, en, "USCC"))
                 continue
             if id_card_struct_ok(s):
-                if not non_pii:
+                if not non_pii and not _IDCARD_PERMIT_RIGHT_RE.search(text[en:en + 16]) and not _IDCARD_PERMIT_LEFT_RE.search(text[max(0, st - 16):st]):
                     out.append((st, en, "IDCARD"))
                 continue
             if uscc_struct_ok(s):
@@ -376,6 +380,9 @@ def find_phones(text: str) -> List[Span]:
     out: List[Span] = []
     n = len(text)
     for m in _PHONE_RE.finditer(text):
+        raw = m.group(0)
+        if "." in raw and raw.count(".") == 1:
+            continue
         st, en = m.span()
         if st > 0 and text[st - 1].isascii() and text[st - 1].isalpha():
             prefix = text[max(0, st - 8):st].lower()
@@ -553,6 +560,7 @@ _STRONG_NAME_LABELS = (
     "委托代理人", "代理人", "经办人", "审核人", "批准人", "签发人", "签署人", "签字人", "签约人",
     "收款人", "付款人", "开户人", "持卡人", "户名", "户主", "申请人", "提交人",
     "制表人", "复核人", "签收人", "验收人", "授权代表", "代表人", "编制人", "拟稿人",
+    "审批人", "校对人",
     "委托人", "受托人", "担保人", "收货人", "紧急联系人",
     "甲方代表", "乙方代表", "办税员", "办税人", "税务代理人", "扣缴义务人",
     "财务负责人", "纳税经办人", "曾用名", "主治医师", "收件人", "寄件人",
@@ -565,8 +573,17 @@ _WEAK_NAME_LABELS = (
 )
 NAME_LABELS = _STRONG_NAME_LABELS + _WEAK_NAME_LABELS
 
+_SPACED_NAME_LABELS = (
+    r"拟[ \t]*稿[ \t]*人", r"审[ \t]*核[ \t]*人", r"编[ \t]*制[ \t]*人",
+    r"复[ \t]*核[ \t]*人", r"审[ \t]*批[ \t]*人", r"校[ \t]*对[ \t]*人",
+    r"制[ \t]*表[ \t]*人",
+)
 _STRONG_NAME_LABEL_RE = re.compile(
-    r"(?:" + "|".join(sorted(_STRONG_NAME_LABELS, key=len, reverse=True)) + r")\s*(?:[:：]\s*|为\s*|是\s*|系\s*|[ \t]*)"
+    r"(?:"
+    + "|".join(sorted(_STRONG_NAME_LABELS, key=len, reverse=True))
+    + "|"
+    + "|".join(_SPACED_NAME_LABELS)
+    + r")\s*(?:[:：]\s*|为\s*|是\s*|系\s*|[ \t]*)"
 )
 _WEAK_NAME_LABEL_RE = re.compile(
     r"(?:" + "|".join(sorted(_WEAK_NAME_LABELS, key=len, reverse=True)) + r")(?:\s*(?:[:：]\s*|为\s*|是\s*|系\s*)|(?=[{CJK}]{{2,4}}))".format(CJK=CJK)
@@ -579,6 +596,8 @@ _NAME_AGENT_RE = re.compile(
 _NAME_BEFORE_CONTACT_RE = re.compile(
     rf"(?:^|[\r\n，,；;、\s：:（(])([{CJK}]{{2,4}})(?=\s*[,，、:：;；\s（(]\s*(?:(?:\+?86[\s\-]?)?1[3-9]\d{{9}}|\d{{17}}[\dXx]|[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{{2,}}))"
 )
+# 无前缀但含少数民族间隔号（·/•/・）的规范全名（至少各2字，避免匹配普通中文句读或小圆点列表）
+_MINORITY_INLINE_RE = re.compile(rf"(?<![{CJK}])([{CJK}]{{2,6}}(?:[·•・][{CJK}]{{2,6}})+)(?![{CJK}])")
 _NAME_CONTACT_EXCLUDES = set(NAME_LABELS) | {
     "手机", "电话", "联系", "邮箱", "固话", "座机", "传真", "微信", "账号",
     "号码", "客服", "经理", "先生", "女士", "小姐", "同志", "手机号码", "联系电话",
@@ -725,6 +744,18 @@ def find_names(text: str) -> List[Span]:
         name = _clean_name(raw_cand, strict_stop=True)
         if name and name == raw_cand and name not in _NAME_CONTACT_EXCLUDES:
             out.append((m.start(1), m.end(1), "NAME"))
+
+    # 6) 含间隔号的少数民族姓名：“合力木妮萨·阿卜力克木”（至少一段>=3字且排除地名/“中国·绍兴”）
+    for m in _MINORITY_INLINE_RE.finditer(text):
+        val = m.group(1)
+        if any(ch in val for ch in "省市区县州"):
+            continue
+        parts = re.split(r"[·•・]", val)
+        if max(len(p) for p in parts) < 3:
+            continue
+        if any(p in ("中国", "中华", "全国", "国际") for p in parts):
+            continue
+        out.append((m.start(1), m.end(1), "NAME"))
     return out
 
 
@@ -740,7 +771,7 @@ _ORG_STRONG_SUFFIX = (
     "银行", "支行", "分行", "信用社", "营业部",
     # 政府机关 / 事业单位
     "人民政府", "政府", "街道办事处", "办事处", "管委会", "村委会", "居委会",
-    "委员会", "法院", "检察院", "派出所", "公安局", "财政局", "教育局",
+    "委员会", "法院", "检察院", "派出所", "公安局", "财政局", "国土资源局", "教育局",
     "建设局", "住建局", "自然资源局", "规划局", "环保局", "生态环境局",
     "交通运输局", "水利局", "农业农村局", "审计局", "统计局", "民政局",
     "人社局", "医保局", "卫健委", "发改委", "经信局", "科技局", "商务局",
@@ -764,12 +795,17 @@ _ORG_EXTRA_STOPS = frozenset({
     "移送", "涉及", "提交", "设立", "成立", "就读", "符合", "抵押给", "抵押",
     "开票方", "收款方", "付款方", "出票方", "施工方", "设计方", "监理方",
     "承建方", "承包方", "发包方", "开发商", "是由", "系由", "均由", "提供",
+    "勘察单位", "设计单位", "施工单位", "监理单位", "建设单位", "代建单位",
+    "委托单位", "审计单位", "编制单位", "主送单位", "抄送单位", "拟稿部门",
+    "移交给", "移交", "交付给", "转交", "发包给", "委托给",
+    "贵公司", "本公司", "该公司",
 })
 
 # 通用行业/机构泛称与国家级公开部委，绝不误脱为专名机构
 _ORG_GENERIC_EXACT = frozenset({
     "互联网公司", "房地产公司", "科技公司", "贸易公司", "商业银行", "地方政府",
     "人民法院", "基层法院", "审计委员会", "律师事务所", "会计师事务所",
+    "税务师事务所", "会计事务所", "造价事务所", "审计事务所", "主管税务机关",
     "云计算中心", "政务服务中心", "职业技术学院", "五星级酒店", "境外子公司",
     "控股集团", "省级税务局", "基层税务所", "主管税务分局", "税务分局",
     "市县财政局", "财政局", "税务局", "税务所", "稽查局", "开户银行", "收款银行",
@@ -777,6 +813,8 @@ _ORG_GENERIC_EXACT = frozenset({
     "民营厂", "民办学校", "营业部", "企业", "单位", "公司", "机构", "事务所",
     "股份有限公司", "有限责任公司", "有限公司", "委员会", "研究所", "研究院",
     "第一稽查局", "税务机关",
+    "贵公司", "本公司", "该公司", "总公司", "分子公司", "各区域公司",
+    "我们接受委托", "成本管理部",
     "市政府", "省政府", "区政府", "县政府", "镇政府", "乡政府",
     "管理处", "建设局", "住建局", "自然资源局", "规划局", "医保局", "发改委",
     "测绘院", "勘察院", "规划院", "检测院",
@@ -809,7 +847,9 @@ _ORG_LEAD_WORDS = re.compile(
     r"(?:名称为|更正为|变更为|更名为|称为|作为|定为|改为|投保公司为|开户行为|"
     r"是由|系由|均由|开票方|收款方|付款方|出票方|购买方|销售方|承建方|"
     r"施工方|设计方|监理方|代建方|受托方|委托方|发包方|承包方|出租方|"
-    r"承租方|开发商|供应商|服务商|采购方|被投资企业)"
+    r"承租方|开发商|供应商|服务商|采购方|被投资企业|"
+    r"勘察单位|设计单位|施工单位|监理单位|建设单位|代建单位|委托单位|审计单位|"
+    r"编制单位|主送单位|抄送单位|拟稿部门|移交给|移交|交付给|转交|发包给|委托给)"
 )
 _NON_ORG_UNIT_RE = re.compile(r"(?:人民币|万元|元/|角分|平均工资|考核|比例|百分比|\d+/\d+)")
 
@@ -887,6 +927,10 @@ def _merge_overlapping(spans: List[Span], text: str = "") -> List[Span]:
     return [(a, b, t) for a, b, t in merged]
 
 
+_ORG_BRANCH_TAIL_RE = re.compile(rf"([{CJK}]{{1,8}})(分公司|支行|分行|营业部)")
+_ORG_PRONOUN_PREFIXES = ("贵", "本", "该", "其", "此", "某", "各", "分子", "区域", "各区域")
+
+
 def find_orgs(text: str) -> List[Span]:
     out: List[Span] = []
     n = len(text)
@@ -926,11 +970,18 @@ def find_orgs(text: str) -> List[Span]:
         full = text[start:e]
         if e < n and text[e] == "法":
             continue
+        if suffix == "公司" and pre.endswith(_ORG_PRONOUN_PREFIXES):
+            continue
         if _is_generic_org(pre, suffix, full):
             continue
         # 弱后缀容易误伤普通词，要求名称主体至少 3 个字，或前面有明确标签
         if suffix in _ORG_WEAK_SUFFIX and len(pre) < 3 and not _ORG_LABEL_RE.search(text[max(0, start - 8):start]):
             continue
+        # 延伸拼接紧跟其后的分支后缀（如“...股份有限公司”+“嵊州分公司”），防止二次翻转
+        if full.endswith(("公司", "集团", "银行")):
+            bm = _ORG_BRANCH_TAIL_RE.match(text, e)
+            if bm and not any(c in "的和与及或在到由为是并等" for c in bm.group(1)):
+                e = bm.end()
         out.append((start, e, "ORG"))
     # 2) 标签捕获：“纳税人名称：xxx”
     for m in _ORG_LABEL_RE.finditer(text):
@@ -951,9 +1002,10 @@ def find_orgs(text: str) -> List[Span]:
 ADDR_LABELS = (
     "地址", "住址", "所在地", "注册地址", "经营地址", "办公地址", "通信地址",
     "收货地址", "开户地址", "注册地", "经营场所", "住所", "营业地址", "联系地址",
+    "建设位置", "用地位置", "坐落位置", "项目位置",
 )
 _ADDR_LABEL_RE = re.compile(
-    r"(?:" + "|".join(sorted(ADDR_LABELS, key=len, reverse=True)) + r")[ \t]*(?:[:：][ \t]*|[ \t]+)"
+    r"(?:" + "|".join(sorted(ADDR_LABELS, key=len, reverse=True)) + r")[ \t]*(?:[:：][ \t]*|为[ \t]*|[ \t]+)"
 )
 _ADDR_ANCHOR_RE = re.compile(
     rf"(?:[{CJK}]{{1,8}}(?:小区|花园|大厦|广场|公寓|园区|写字楼|商城|市场|天地)"
@@ -1025,9 +1077,17 @@ def find_addresses(text: str) -> List[Span]:
         if j < n and _CJK_CHAR_RE.match(text[j]) and text[j] not in "号栋室楼单元院层座户组区":
             continue
         raw_prefix = text[i:s]
-        trimmed_prefix = trim_leading_clauses(raw_prefix, extra_stop_words=frozenset({"研发部", "办公点", "居住于", "搬迁至"}))
+        trimmed_prefix = trim_leading_clauses(
+            raw_prefix,
+            extra_stop_words=frozenset({"研发部", "办公点", "居住于", "搬迁至", "建设位置为", "用地位置为", "位置为", "建设位置"}),
+        )
         if len(trimmed_prefix) < len(raw_prefix):
             i += len(raw_prefix) - len(trimmed_prefix)
+        for lead_stop in ("建设位置为", "用地位置为", "坐落位置为", "项目位置为", "位置为", "地址为", "地址是"):
+            p = text.find(lead_stop, i, min(j, i + 12))
+            if p != -1:
+                i = p + len(lead_stop)
+                break
         cand = text[i:j]
         if not (6 <= len(cand) <= 80):
             continue
@@ -1204,7 +1264,11 @@ _LICENSE_LABEL_RE = re.compile(
 )
 _LICENSE_VALUE_RE = re.compile(rf"[{CJK}0-9A-Za-z\-（）()／/]{{5,32}}")
 _LICENSE_GENERIC_RE = re.compile(
-    rf"(?:建|地|施|预售|售|规划)字第\s*[0-9A-Za-z\-]{{6,24}}\s*号"
+    rf"(?:(?:建|地|施|预售|售|规划)字第\s*(?:[0-9A-Za-z\-]{{6,24}}\s*号|\d{{8,20}})"
+    rf"|(?:(?![号为])[{CJK}]){{1,2}}售许字[（(〔【]\d{{4}}[）)〕】]第?[0-9A-Za-z\-]{{3,16}}号)"
+)
+_LICENSE_PERMIT_CTX_RE = re.compile(
+    r"(?:编号为|许可证编号[：:]?\s*)([0-9A-Za-z\-]{10,24})(?=\s*(?:建筑工程施工许可证|建设工程规划许可证|建设用地规划许可证|商品房预售许可证))"
 )
 
 
@@ -1219,6 +1283,8 @@ def find_licenses(text: str) -> List[Span]:
             out.append((vm.start(), vm.start() + len(val), "LICENSE"))
     for m in _LICENSE_GENERIC_RE.finditer(text):
         out.append((m.start(), m.end(), "LICENSE"))
+    for m in _LICENSE_PERMIT_CTX_RE.finditer(text):
+        out.append((m.start(1), m.end(1), "LICENSE"))
     return out
 
 

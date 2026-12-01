@@ -87,6 +87,9 @@ _GENERIC_ENTITY_NOISE = frozenset({
     "市政府", "省政府", "区政府", "县政府", "镇政府", "乡政府",
     "管理处", "建设局", "住建局", "自然资源局", "规划局", "医保局", "发改委",
     "测绘院", "勘察院", "规划院", "检测院",
+    "主管税务机关", "税务师事务所", "会计事务所", "造价事务所", "审计事务所", "事务所",
+    "贵公司", "本公司", "该公司", "总公司", "分子公司", "各区域公司",
+    "我们接受委托", "成本管理部", "邮政", "贸易", "商业中心",
     "国务院", "财政部", "国家税务总局", "税务总局", "司法部", "商务部",
     "住建部", "住房和城乡建设部", "自然资源部", "人力资源和社会保障部",
     "中国人民银行", "证监会", "中国证监会", "国家发展和改革委员会", "国家发改委",
@@ -315,6 +318,13 @@ def _clean_entity_span(text: str, s: int, e: int, ent_type: str) -> Optional[Tup
     if any(ch in val for ch in ("\n", "\r", "[", "]", "【", "】", "〔", "〕")):
         return None
 
+    # 剔除机构名称末尾重复粘连的“ 公司”（如 PDF 换行/空格产生的“XX有限公司 公司”）
+    if ent_type == "ORG" and re.search(r"公司\s+公司$", val):
+        trimmed_co = re.sub(r"\s+公司$", "", val)
+        if len(trimmed_co) >= 4:
+            e = s + len(trimmed_co)
+            val = text[s:e]
+
     # 细化类型映射（TAXORG / ADDRESS vs PLACE）
     mapped_type = ent_type
     if mapped_type == "ORG" and _TAXORG_TAIL_RE.search(val):
@@ -324,6 +334,11 @@ def _clean_entity_span(text: str, s: int, e: int, ent_type: str) -> Optional[Tup
             mapped_type = "ADDRESS"
         else:
             mapped_type = "PLACE"
+
+    if mapped_type == "ORG" and val.endswith("事务所"):
+        prefix_cjk = sum(1 for c in val[:-3] if _is_cjk_char(c))
+        if prefix_cjk < 2:
+            return None
 
     # 纯 ASCII / 符号碎片过滤
     if val.isascii():
@@ -638,14 +653,16 @@ class NERDetector:
             return out
 
         def _run_pack(lines: List[str]) -> None:
-            packed = "\n".join(lines)
+            # 使用“。\n”作为显式句号分隔，避免 WordPiece 跳过纯换行导致相邻单元格语义粘连
+            sep = "。\n"
+            packed = sep.join(lines) + "。"
             bounds: List[Tuple[int, int, str]] = []
             pos = 0
             for item in lines:
                 end = pos + len(item)
                 bounds.append((pos, end, item))
                 out[item] = []
-                pos = end + 1  # '\n'
+                pos = end + 2  # len("。\n")
             packed_spans = self.find_scored_spans(packed, min_conf=min_conf, chunk_size=480, overlap=32)
             li = 0
             nb = len(bounds)
@@ -664,7 +681,7 @@ class NERDetector:
         cur_batch: List[str] = []
         cur_len = 0
         for item in short_items:
-            need = len(item) + (1 if cur_batch else 0)
+            need = len(item) + (2 if cur_batch else 2)
             if cur_batch and cur_len + need > pack_limit:
                 _run_pack(cur_batch)
                 cur_batch = [item]
