@@ -92,36 +92,50 @@ def resolve_spans(spans: Sequence[Span], text_len: int = 0) -> List[Span]:
     return chosen
 
 
-def _find_literal_bucket(
-    text: str, term_to_type: Dict[str, str], require_word_boundary: bool = False
-) -> List[Span]:
-    """按首字分桶的最长匹配字面量扫描，自动避开文本中已有的占位符区间。"""
-    if not text or not term_to_type:
-        return []
+_LiteralIndex = Dict[str, Tuple[Tuple[int, ...], set[str]]]
 
+
+def _build_literal_index(term_to_type: Dict[str, str]) -> _LiteralIndex:
+    """按首字分桶预构建字面量长度与集合索引，供大文档/表格 O(1) 复用。"""
+    if not term_to_type:
+        return {}
     raw: Dict[str, set[str]] = {}
     for term in term_to_type:
         if not term or rules.is_token(term):
             continue
         raw.setdefault(term[0], set()).add(term)
     if not raw:
+        return {}
+    return {
+        ch: (tuple(sorted({len(w) for w in words}, reverse=True)), words)
+        for ch, words in raw.items()
+    }
+
+
+def _scan_literal_index(
+    text: str,
+    index: _LiteralIndex,
+    term_to_type: Dict[str, str],
+    require_word_boundary: bool = False,
+) -> List[Span]:
+    """使用预构建索引执行字面量扫描，自动避开文本中已有的占位符区间。"""
+    if not text or not index or not term_to_type:
         return []
 
-    index: Dict[str, Tuple[Tuple[int, ...], set[str]]] = {}
-    for ch, words in raw.items():
-        index[ch] = (tuple(sorted({len(w) for w in words}, reverse=True)), words)
-
     n = len(text)
-    protected = bytearray(n)
-    for m in iter_tokens(text):
-        s, e = m.span()
-        if 0 <= s < e <= n:
-            protected[s:e] = b"\x01" * (e - s)
+    if "[[" not in text and "[" not in text and "【" not in text and "〔" not in text and "［" not in text:
+        protected = None
+    else:
+        protected = bytearray(n)
+        for m in iter_tokens(text):
+            s, e = m.span()
+            if 0 <= s < e <= n:
+                protected[s:e] = b"\x01" * (e - s)
 
     out: List[Span] = []
     i = 0
     while i < n:
-        if protected[i]:
+        if protected is not None and protected[i]:
             i += 1
             continue
         bucket = index.get(text[i])
@@ -130,7 +144,7 @@ def _find_literal_bucket(
             matched = 0
             for length in lengths:
                 end = i + length
-                if end <= n and protected.find(1, i, end) == -1:
+                if end <= n and (protected is None or protected.find(1, i, end) == -1):
                     sub = text[i:end]
                     if sub in words and (not require_word_boundary or is_word_aligned(text, i, end)):
                         out.append((i, end, term_to_type[sub]))
@@ -141,6 +155,16 @@ def _find_literal_bucket(
                 continue
         i += 1
     return out
+
+
+def _find_literal_bucket(
+    text: str, term_to_type: Dict[str, str], require_word_boundary: bool = False
+) -> List[Span]:
+    """按首字分桶的最长匹配字面量扫描，自动避开文本中已有的占位符区间。"""
+    if not text or not term_to_type:
+        return []
+    index = _build_literal_index(term_to_type)
+    return _scan_literal_index(text, index, term_to_type, require_word_boundary=require_word_boundary)
 
 
 _VAULT_ALWAYS_TYPES = frozenset({
@@ -250,11 +274,29 @@ class Masker:
         )
         self.use_vault_terms: bool = bool(use_vault_terms)
         self._doc_terms: Dict[str, str] = {}
+        self._doc_terms_ver: int = 0
+        self._doc_terms_cached_ver: int = -1
+        self._doc_terms_index: _LiteralIndex = {}
+        self._vterm_cache_key: Optional[Tuple[int, bool]] = None
+        self._vterm_map_cache: Dict[str, str] = {}
+        self._vterm_index_cache: _LiteralIndex = {}
+        self._vexact_cache_len: int = -1
+        self._vexact_map_cache: Dict[str, str] = {}
+        self._bl_map: Dict[str, str] = {w: "CUSTOM" for w in self.blacklist}
+        self._bl_index: _LiteralIndex = _build_literal_index(self._bl_map) if self._bl_map else {}
+        self._ner_batch_cache: Optional[Dict[str, List[Tuple[int, int, str, float]]]] = None
         self.whitelisted_hits: List[Tuple[str, str]] = []
         self.restore_stats = {"restored": 0, "missing": 0, "missing_tokens": []}
 
     def reset_restore_stats(self) -> None:
         self.restore_stats = {"restored": 0, "missing": 0, "missing_tokens": []}
+
+    def set_ner_batch_cache(self, cache: Optional[Dict[str, List[Tuple[int, int, str, float]]]]) -> None:
+        """注入批量 NER 预计算缓存（如大 Excel 工作簿场景），加速逐格检测。"""
+        self._ner_batch_cache = cache
+
+    def clear_ner_batch_cache(self) -> None:
+        self._ner_batch_cache = None
 
     def _vault_term_map(self) -> Dict[str, str]:
         if not self.use_vault_terms or not getattr(self.vault, "entries", None):
@@ -304,8 +346,39 @@ class Masker:
             out.setdefault(val, ent_type)
         return out
 
+    def _vault_term_map_and_index(self) -> Tuple[Dict[str, str], _LiteralIndex]:
+        if not self.use_vault_terms or not getattr(self.vault, "entries", None):
+            return {}, {}
+        key = (len(self.vault.entries), bool(self.use_ner))
+        if self._vterm_cache_key != key:
+            v_map = self._vault_term_map()
+            self._vterm_map_cache = v_map
+            self._vterm_index_cache = _build_literal_index(v_map) if v_map else {}
+            self._vterm_cache_key = key
+        return self._vterm_map_cache, self._vterm_index_cache
+
+    def _vault_exact_type_map_cached(self) -> Dict[str, str]:
+        entries = getattr(self.vault, "entries", None)
+        if not entries:
+            return {}
+        cur_len = len(entries)
+        if self._vexact_cache_len != cur_len:
+            self._vexact_map_cache = self._vault_exact_type_map()
+            self._vexact_cache_len = cur_len
+        return self._vexact_map_cache
+
+    def _doc_terms_index_cached(self) -> _LiteralIndex:
+        if not self._doc_terms:
+            return {}
+        if self._doc_terms_cached_ver != self._doc_terms_ver:
+            self._doc_terms_index = _build_literal_index(self._doc_terms)
+            self._doc_terms_cached_ver = self._doc_terms_ver
+        return self._doc_terms_index
+
     def clear_document_terms(self) -> None:
-        self._doc_terms.clear()
+        if self._doc_terms:
+            self._doc_terms.clear()
+            self._doc_terms_ver += 1
 
     def register_document_term(self, value: str, ent_type: str) -> None:
         """登记当前文档内明确定义的高专指实体（仅服务于本文件内前后一致性）。"""
@@ -321,15 +394,21 @@ class Masker:
             if val.endswith(("项目", "工程")) and len(val) >= 5:
                 core = val[:-2].strip()
                 if len(core) >= 3 and core not in self.blacklist and core not in self.whitelist:
-                    self._doc_terms[core] = "PROJECT"
+                    if self._doc_terms.get(core) != "PROJECT":
+                        self._doc_terms[core] = "PROJECT"
+                        self._doc_terms_ver += 1
                 return
-            self._doc_terms[val] = "PROJECT"
+            if self._doc_terms.get(val) != "PROJECT":
+                self._doc_terms[val] = "PROJECT"
+                self._doc_terms_ver += 1
             return
-        self._doc_terms.setdefault(val, t)
+        if val not in self._doc_terms:
+            self._doc_terms[val] = t
+            self._doc_terms_ver += 1
 
     def preseed_document_terms(self, text: str) -> None:
         """对单个文档（<= 20 万字）做轻量级强定义实体预收集，解决“前文简称/后文定义”漏脱与类型分裂。"""
-        self._doc_terms.clear()
+        self.clear_document_terms()
         if not text or len(text) > 200_000:
             return
         for s, e, t in rules.find_projects(text):
@@ -349,12 +428,18 @@ class Masker:
 
         if self.use_ner and text:
             try:
-                from .ner import NERDetector
-
-                det = NERDetector.get_instance()
-                if det is not None:
+                scored = None
+                if self._ner_batch_cache is not None and text in self._ner_batch_cache:
                     self._last_ner_ran = True
-                    scored = det.find_scored_spans(text, min_conf=self.ner_review_threshold)
+                    scored = self._ner_batch_cache[text]
+                else:
+                    from .ner import NERDetector
+
+                    det = NERDetector.get_instance()
+                    if det is not None:
+                        self._last_ner_ran = True
+                        scored = det.find_scored_spans(text, min_conf=self.ner_review_threshold)
+                if scored:
                     for s, e, t, sc in scored:
                         if sc >= self.ner_auto_threshold:
                             ner_high.append((s, e, t, sc))
@@ -366,14 +451,21 @@ class Masker:
         spans = _calibrate_rule_and_ner_spans(text, rule_spans, ner_high)
 
         # 文档级强定义实体回灌 + 同段内 PROJECT 实体就地对齐
-        active_doc_terms: Dict[str, str] = dict(self._doc_terms)
+        extra_proj_terms: Dict[str, str] = {}
         for s, e, t in rule_spans:
             if t == "PROJECT":
                 pval = text[s:e].strip()
-                if len(pval) >= 3 and pval not in self.blacklist and pval not in self.whitelist:
-                    active_doc_terms.setdefault(pval, "PROJECT")
+                if len(pval) >= 3 and pval not in self.blacklist and pval not in self.whitelist and pval not in self._doc_terms:
+                    extra_proj_terms[pval] = "PROJECT"
 
-        if active_doc_terms:
+        if self._doc_terms or extra_proj_terms:
+            if extra_proj_terms:
+                active_doc_terms = dict(self._doc_terms)
+                active_doc_terms.update(extra_proj_terms)
+                doc_index = _build_literal_index(active_doc_terms)
+            else:
+                active_doc_terms = self._doc_terms
+                doc_index = self._doc_terms_index_cached()
             rewritten_doc: List[Span] = []
             for s, e, t in spans:
                 if t != "CUSTOM":
@@ -382,23 +474,22 @@ class Masker:
                         t = active_doc_terms[sub]
                 rewritten_doc.append((s, e, t))
             spans = rewritten_doc
-            spans.extend(_find_literal_bucket(text, active_doc_terms, require_word_boundary=True))
+            spans.extend(_scan_literal_index(text, doc_index, active_doc_terms, require_word_boundary=True))
 
         # 即便关闭全局 use_vault_terms，也保持当前文档已入库的高专指词条类型一致（防止 [[PROJECT_1]] vs [[PLACE_3]] 分裂）
-        v_type_map = self._vault_exact_type_map()
+        v_type_map = self._vault_exact_type_map_cached()
         if v_type_map:
             spans = [
                 (s, e, v_type_map[text[s:e]] if (t != "CUSTOM" and text[s:e] in v_type_map) else t)
                 for s, e, t in spans
             ]
 
-        if self.blacklist:
-            bl_map = {w: "CUSTOM" for w in self.blacklist}
-            spans.extend(_find_literal_bucket(text, bl_map, require_word_boundary=False))
+        if self._bl_index:
+            spans.extend(_scan_literal_index(text, self._bl_index, self._bl_map, require_word_boundary=False))
 
         if self.use_vault_terms:
-            v_map = self._vault_term_map()
-            if v_map:
+            v_map, v_index = self._vault_term_map_and_index()
+            if v_map and v_index:
                 rewritten: List[Span] = []
                 for s, e, t in spans:
                     if t != "CUSTOM":
@@ -407,7 +498,7 @@ class Masker:
                             t = v_map[sub]
                     rewritten.append((s, e, t))
                 spans = rewritten
-                spans.extend(_find_literal_bucket(text, v_map, require_word_boundary=True))
+                spans.extend(_scan_literal_index(text, v_index, v_map, require_word_boundary=True))
 
         if self.enabled is not None:
             spans = [s for s in spans if s[2] in self.enabled]

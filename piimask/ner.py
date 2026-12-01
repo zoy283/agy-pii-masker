@@ -105,6 +105,23 @@ def is_ner_available() -> bool:
     return bool(_HAS_ORT and ONNX_FILE.exists() and VOCAB_FILE.exists())
 
 
+def _needs_ner(text: str) -> bool:
+    """快速预过滤：跳过纯数字、金额小数、日期、短编号与单字单元格，避免无效 ONNX 启动。"""
+    s = text.strip()
+    if len(s) < 2:
+        return False
+    if _TOKEN_RE.fullmatch(s):
+        return False
+    cjk_count = 0
+    for ch in s:
+        if _is_cjk_char(ch):
+            cjk_count += 1
+            if cjk_count >= 2:
+                return True
+    # 不足2个汉字时，仅放行包含连续2+英文字母的非编号文本（如“Michael Wang”“Apple Inc.”）
+    return bool(re.search(r"[A-Za-z]{2,}", s))
+
+
 def _is_cjk_char(ch: str) -> bool:
     cp = ord(ch)
     return (
@@ -404,7 +421,7 @@ class NERDetector:
             self.session = None
             return False
 
-    @lru_cache(maxsize=2048)
+    @lru_cache(maxsize=4096)
     def _infer_chunk_cached(self, chunk_text: str) -> Tuple[ScoredSpan, ...]:
         """对单个不超过 500 字切片运行缓存推理，返回相对 chunk_text 的 ScoredSpan 元组。"""
         if not self.session or not self.tokenizer or not chunk_text.strip():
@@ -532,7 +549,7 @@ class NERDetector:
         max_chars: int = 200000,
     ) -> List[ScoredSpan]:
         """执行滑动窗口 NER 推理，返回去重、清洗且含置信度的 (start, end, type, score) 列表。"""
-        if not text or not self.session:
+        if not text or not self.session or not _needs_ner(text):
             return []
 
         scan_src = text if len(text) <= max_chars else text[:max_chars]
@@ -588,6 +605,77 @@ class NERDetector:
 
         kept.sort(key=lambda x: (x[0], x[1]))
         return kept
+
+    def find_scored_spans_batch(
+        self,
+        texts: Sequence[str],
+        min_conf: float = 0.50,
+        pack_limit: int = 460,
+    ) -> Dict[str, List[ScoredSpan]]:
+        """批量 NER 推理：把大量短单元格文本按 460 字打包拼接后单遍推理并回映到各条原文。"""
+        out: Dict[str, List[ScoredSpan]] = {}
+        if not texts or not self.session:
+            return out
+
+        short_items: List[str] = []
+        long_items: List[str] = []
+        seen: set[str] = set()
+        for raw in texts:
+            if raw in seen:
+                continue
+            seen.add(raw)
+            if not _needs_ner(raw):
+                out[raw] = []
+            elif len(raw) > 200 or "\n" in raw or "\r" in raw:
+                long_items.append(raw)
+            else:
+                short_items.append(raw)
+
+        for lt in long_items:
+            out[lt] = self.find_scored_spans(lt, min_conf=min_conf)
+
+        if not short_items:
+            return out
+
+        def _run_pack(lines: List[str]) -> None:
+            packed = "\n".join(lines)
+            bounds: List[Tuple[int, int, str]] = []
+            pos = 0
+            for item in lines:
+                end = pos + len(item)
+                bounds.append((pos, end, item))
+                out[item] = []
+                pos = end + 1  # '\n'
+            packed_spans = self.find_scored_spans(packed, min_conf=min_conf, chunk_size=480, overlap=32)
+            li = 0
+            nb = len(bounds)
+            for s, e, t, sc in packed_spans:
+                while li < nb and bounds[li][1] <= s:
+                    li += 1
+                if li >= nb:
+                    break
+                ls, le, item = bounds[li]
+                if s >= ls and e <= le:
+                    cleaned = _clean_entity_span(item, s - ls, e - ls, t)
+                    if cleaned is not None:
+                        cs, ce, ct = cleaned
+                        out[item].append((cs, ce, ct, sc))
+
+        cur_batch: List[str] = []
+        cur_len = 0
+        for item in short_items:
+            need = len(item) + (1 if cur_batch else 0)
+            if cur_batch and cur_len + need > pack_limit:
+                _run_pack(cur_batch)
+                cur_batch = [item]
+                cur_len = len(item)
+            else:
+                cur_batch.append(item)
+                cur_len += need
+        if cur_batch:
+            _run_pack(cur_batch)
+
+        return out
 
     def find_spans(
         self,

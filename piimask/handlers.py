@@ -866,6 +866,22 @@ def _data_start_row(ws, header_row: int) -> int:
     return r
 
 
+def _is_safe_numeric_cell(cell, type_hint: Optional[str]) -> bool:
+    """未被表头/标签命中时，判断数值型单元格（小数或绝对值 < 1,000,000 的整数）可直接跳过扫描。"""
+    if type_hint is not None:
+        return False
+    val = cell.value
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return False
+    try:
+        fval = float(val)
+    except Exception:
+        return False
+    if not fval.is_integer():
+        return True
+    return abs(fval) < 1_000_000
+
+
 def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResult) -> None:
     from openpyxl import load_workbook
 
@@ -873,49 +889,108 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
     if src.lower().endswith(".xlsm"):
         res.notes.append("xlsm 回写后 VBA 宏可能丢失，请保留原件")
 
-    for ws in wb.worksheets:
-        if action == "restore":
+    if action == "restore":
+        for ws in wb.worksheets:
             for row in ws.iter_rows():
                 for cell in row:
                     as_text = _cell_text(cell)
                     if as_text and masker.has_tokens(as_text):
                         cell.value = masker.restore_text(as_text)
-            continue
+    else:
+        sheet_plans = []
+        free_cells = []
+        unique_free_texts: List[str] = []
+        seen_free_texts: set[str] = set()
 
-        header_row, col_types = _xlsx_header(ws)
-        data_start = _data_start_row(ws, header_row) if header_row else 0
-        plan = _xlsx_label_plan(ws)
+        try:
+            for ws in wb.worksheets:
+                header_row, col_types = _xlsx_header(ws)
+                data_start = _data_start_row(ws, header_row) if header_row else 0
+                plan = _xlsx_label_plan(ws)
+                sheet_plans.append((ws, header_row, col_types, data_start, plan))
 
-        for row in ws.iter_rows():
-            for cell in row:
-                as_text = _cell_text(cell)
-                if as_text is None:
-                    continue
-                stripped = as_text.strip()
-                if is_token(stripped):
-                    continue
+                for (rr, cc), pt in plan.items():
+                    if pt in ("PROJECT", "ORG", "TAXORG"):
+                        val = _cell_text(ws.cell(rr, cc))
+                        if val:
+                            masker.register_document_term(val, pt)
 
-                planned = plan.get((cell.row, cell.column))
-                t = planned
-                if t is None and data_start and cell.row >= data_start and not _label_type(stripped):
-                    col_type = col_types.get(cell.column)
-                    if col_type and _cell_fits(stripped, col_type):
-                        t = col_type
+            # 第一遍先处理确定类型的单元格（plan / col_types），使 Vault 词表在进入自由文本前基本定型
+            for ws, header_row, col_types, data_start, plan in sheet_plans:
+                for row in ws.iter_rows():
+                    for cell in row:
+                        if _is_safe_numeric_cell(cell, plan.get((cell.row, cell.column))):
+                            continue
+                        as_text = _cell_text(cell)
+                        if as_text is None:
+                            continue
+                        stripped = as_text.strip()
+                        if is_token(stripped) or masker.has_tokens(stripped):
+                            continue
+
+                        planned = plan.get((cell.row, cell.column))
+                        t = planned
+                        if t is None and data_start and cell.row >= data_start and not _label_type(stripped):
+                            col_type = col_types.get(cell.column)
+                            if col_type and _cell_fits(stripped, col_type):
+                                t = col_type
+
+                        if t:
+                            if action == "scan":
+                                res.stats[t] = res.stats.get(t, 0) + 1
+                            else:
+                                cell.value = masker.mask_cell(as_text, t, res.stats).text
+                        else:
+                            if isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
+                                fval = float(cell.value)
+                                if not fval.is_integer() or abs(fval) < 1_000_000:
+                                    continue
+                            free_cells.append((cell, as_text))
+                            if as_text not in seen_free_texts:
+                                seen_free_texts.add(as_text)
+                                unique_free_texts.append(as_text)
+
+            # 对自由文本执行批量打包 NER 推理并注入缓存，避免数万次单格 ONNX 启动
+            if masker.use_ner and unique_free_texts:
+                try:
+                    from .ner import NERDetector
+
+                    det = NERDetector.get_instance()
+                    if det is not None:
+                        batch_cache = det.find_scored_spans_batch(
+                            unique_free_texts, min_conf=masker.ner_review_threshold
+                        )
+                        masker.set_ner_batch_cache(batch_cache)
+                except Exception:
+                    pass
+
+            clean_short_cache: set[str] = set()
+            last_vault_len = len(getattr(masker.vault, "entries", ()))
+
+            for cell, as_text in free_cells:
+                cur_vault_len = len(getattr(masker.vault, "entries", ()))
+                if cur_vault_len != last_vault_len:
+                    clean_short_cache.clear()
+                    last_vault_len = cur_vault_len
 
                 if action == "scan":
-                    if t:
-                        res.stats[t] = res.stats.get(t, 0) + 1
-                    else:
-                        _scan_text(as_text, masker, res)
+                    _scan_text(as_text, masker, res)
                     continue
 
-                if t:
-                    cell.value = masker.mask_cell(as_text, t, res.stats).text
-                else:
-                    new = masker.mask_text(as_text, res.stats).text
-                    if new != as_text:
-                        cell.value = new
-                    _audit(new, masker, res)
+                if len(as_text) <= 40 and as_text in clean_short_cache:
+                    continue
+
+                res_before = (len(res.residual), res.suspect, len(res.ner_alerts), len(masker.whitelisted_hits))
+                new = masker.mask_text(as_text, res.stats).text
+                if new != as_text:
+                    cell.value = new
+                _audit(new, masker, res)
+                res_after = (len(res.residual), res.suspect, len(res.ner_alerts), len(masker.whitelisted_hits))
+                if new == as_text and res_after == res_before and len(as_text) <= 40:
+                    clean_short_cache.add(as_text)
+        finally:
+            masker.clear_ner_batch_cache()
+            masker.clear_document_terms()
 
     props = wb.properties
     for attr in ("creator", "lastModifiedBy", "title", "subject", "description", "keywords"):
