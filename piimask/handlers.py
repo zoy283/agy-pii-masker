@@ -16,6 +16,7 @@ import os
 import re
 import tempfile
 import warnings
+import zipfile
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -189,6 +190,68 @@ def _audit(text: str, masker: Masker, res: FileResult) -> None:
     if masker.whitelisted_hits:
         res.whitelisted.extend(masker.whitelisted_hits)
         masker.whitelisted_hits = []
+
+
+_EMBEDDED_IMAGE_EXTS = (
+    ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".emf", ".wmf",
+)
+
+
+def _embedded_image_note(count: int) -> str:
+    return f"文档包含 {count} 张内嵌图片（未自动脱敏，请人工核查是否含证照/印章/截图）"
+
+
+def _count_zip_media_images(src: str, prefix: str) -> int:
+    try:
+        with zipfile.ZipFile(src, "r") as zf:
+            found = {
+                name.lower()
+                for name in zf.namelist()
+                if name.lower().startswith(prefix) and name.lower().endswith(_EMBEDDED_IMAGE_EXTS)
+            }
+            return len(found)
+    except Exception:
+        return 0
+
+
+def _count_pdf_images(reader) -> int:
+    seen_refs: set[Tuple[int, int]] = set()
+    inline_or_direct = 0
+
+    def _walk_xobjects(resources, depth: int = 0) -> None:
+        nonlocal inline_or_direct
+        if not resources or depth > 2:
+            return
+        try:
+            res_obj = resources.get_object() if hasattr(resources, "get_object") else resources
+            xobjs = res_obj.get("/XObject") if hasattr(res_obj, "get") else None
+            if not xobjs:
+                return
+            xobjs_dict = xobjs.get_object() if hasattr(xobjs, "get_object") else xobjs
+            for _, raw_ref in xobjs_dict.items():
+                ref_key = None
+                idnum = getattr(raw_ref, "idnum", None)
+                gen = getattr(raw_ref, "generation", 0)
+                if idnum is not None:
+                    ref_key = (int(idnum), int(gen or 0))
+                obj = raw_ref.get_object() if hasattr(raw_ref, "get_object") else raw_ref
+                subtype = str(obj.get("/Subtype", "")) if hasattr(obj, "get") else ""
+                if subtype == "/Image":
+                    if ref_key is not None:
+                        seen_refs.add(ref_key)
+                    else:
+                        inline_or_direct += 1
+                elif subtype == "/Form" and hasattr(obj, "get"):
+                    _walk_xobjects(obj.get("/Resources"), depth + 1)
+        except Exception:
+            return
+
+    try:
+        for page in reader.pages:
+            _walk_xobjects(page.get("/Resources"))
+    except Exception:
+        return len(seen_refs) + inline_or_direct
+    return len(seen_refs) + inline_or_direct
 
 
 # ---------------------------------------------------------------------------
@@ -579,6 +642,10 @@ def process_docx(src: str, dst: str, masker: Masker, action: str, res: FileResul
     from docx import Document
 
     doc = Document(src)
+    if action in ("mask", "scan"):
+        img_count = _count_zip_media_images(src, "word/media/")
+        if img_count > 0:
+            res.notes.append(_embedded_image_note(img_count))
 
     if action == "mask":
         all_doc_text = "\n".join("".join(r.text for r in p.runs) for p in _all_paragraphs(doc))
@@ -926,6 +993,9 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
                     if as_text and masker.has_tokens(as_text):
                         cell.value = masker.restore_text(as_text)
     else:
+        img_count = _count_zip_media_images(src, "xl/media/")
+        if img_count > 0:
+            res.notes.append(_embedded_image_note(img_count))
         sheet_plans = []
         free_cells = []
         unique_free_texts: List[str] = []
@@ -1124,6 +1194,10 @@ def process_pptx(src: str, dst: str, masker: Masker, action: str, res: FileResul
         ) from exc
 
     prs = Presentation(src)
+    if action in ("mask", "scan"):
+        img_count = _count_zip_media_images(src, "ppt/media/")
+        if img_count > 0:
+            res.notes.append(_embedded_image_note(img_count))
     if action == "mask":
         chunks: List[str] = []
         for slide in prs.slides:
@@ -1216,6 +1290,9 @@ def extract_pdf_text(src: str) -> Tuple[str, List[str]]:
     if not has_real_text:
         notes.append("PDF 无文字层（可能是扫描件），需先 OCR 才能脱敏")
         return "", notes
+    img_count = _count_pdf_images(reader)
+    if img_count > 0:
+        notes.append(_embedded_image_note(img_count))
     text = "\n".join(chunks)
     return text, notes
 
