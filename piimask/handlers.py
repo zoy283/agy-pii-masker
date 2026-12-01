@@ -67,9 +67,17 @@ _PERSON_ATTRS = {"author", "last_modified_by", "creator", "lastModifiedBy"}
 _GENERIC_AUTHORS = {"admin", "administrator", "user", "microsoft", "wps", "office", "unknown", "openpyxl", "python-docx"}
 
 
+_NON_PII_HEADER_SUFFIXES = (
+    "数据", "情况", "金额", "面积", "比例", "合计", "小计", "单价",
+    "税率", "征收率", "方法", "规模", "日期", "时间", "报告", "是否",
+)
+
+
 def classify_header(text: object) -> Optional[str]:
     h = re.sub(r"[\s（）()【】\[\]·•:：]", "", str(text)).lower()
     if not h:
+        return None
+    if h.startswith("是否") or h.endswith(_NON_PII_HEADER_SUFFIXES):
         return None
     for keys, type_ in HEADER_RULES:
         for k in keys:
@@ -99,7 +107,7 @@ def _looks_like_header(cells: Sequence[object]) -> bool:
     for v in values:
         if is_token(v) or "[[" in v:
             return False
-        if len(v) > 12 or re.search(r"\d{4,}", v) or "\n" in v:
+        if v.count("\n") > 1 or len(v.replace("\n", "")) > 14 or re.search(r"\d{4,}", v):
             return False
     return True
 
@@ -712,7 +720,10 @@ def _label_type(text: str) -> Optional[str]:
         return None
     if t in _CELL_LABELS:
         return _CELL_LABELS[t]
-    if t.endswith(("费", "税", "类型", "车位", "面积", "金额", "单价", "成本", "价格", "合计", "小计", "比例")):
+    if t.startswith("是否") or t.endswith((
+        "费", "税", "类型", "车位", "面积", "金额", "单价", "成本", "价格", "合计", "小计", "比例",
+        "日期", "时间", "年限", "规模", "数量", "方法", "状态", "说明", "报告", "是否", "数据", "情况", "征收率",
+    )):
         return None
     if t.endswith(("姓名", "组长", "成员")) and any(
         k in t for k in ("法定代表人", "负责人", "财务", "清算", "审核", "联系", "经办")
@@ -753,7 +764,13 @@ def _cell_fits(value: str, type_: str) -> bool:
     if type_ == "NAME":
         return 2 <= len(v) <= 8 and bool(re.search(r"[\u4e00-\u9fff]", v))
     if type_ in ("ORG", "PROJECT", "ADDRESS", "BANKNAME", "TAXORG"):
-        return len(v) >= 4
+        if len(v) < 4:
+            return False
+        if re.fullmatch(r"[\d.,\-+\s]+", v) or re.fullmatch(r"\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?", v):
+            return False
+        if v.startswith(("金额单位", "面积单位")):
+            return False
+        return True
     if type_ == "IDCARD":
         return bool(re.fullmatch(r"\d{15}[\dXx]?", v))
     if type_ == "USCC":
@@ -767,6 +784,8 @@ def _cell_fits(value: str, type_: str) -> bool:
     if type_ in ("INVOICECODE", "INVOICENO", "TAXCODE"):
         return bool(re.fullmatch(r"\d{4,20}", v))
     if type_ in ("LICENSE", "PROPERTY", "PROJCODE"):
+        if re.fullmatch(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}", v):
+            return False
         return len(v) >= 4 and "." not in v and any(ch.isdigit() for ch in v) and not re.fullmatch(r"\d{1,6}", v)
     if type_ == "PLATE":
         return len(v) >= 6
@@ -777,14 +796,17 @@ _LABEL_TAILS = (
     "名称", "编号", "代码", "编码", "证号", "证书", "日期", "时间", "金额", "面积",
     "位置", "单位", "类型", "状态", "方式", "地点", "期限", "说明", "备注", "序号",
     "文号", "帐号", "账号", "电话", "邮箱", "性质", "率", "地址",
+    "规模", "方法", "报告", "是否", "数据", "情况", "总额", "合计", "小计", "税率", "征收率",
 )
 
 
 def _is_labelish(text: str) -> bool:
-    """粗判“这是字段名而不是值”，避免把“合同开工日期”“用地位置”当数据脱敏。"""
+    """粗判“这是字段名而不是值”，避免把“合同开工日期”“用地位置”“分配方法”当数据脱敏。"""
     t = _norm_label(text)
-    if not t or len(t) > 14 or re.search(r"\d", t):
+    if not t or len(t) > 16 or re.search(r"\d", t):
         return False
+    if t.startswith(("是否", "金额单位", "面积单位")):
+        return True
     if t in _CELL_LABELS or _label_type(t):
         return True
     if t.endswith(_LABEL_TAILS):
@@ -796,16 +818,20 @@ def _is_labelish(text: str) -> bool:
     return False
 
 
-def _xlsx_label_plan(ws) -> Dict[Tuple[int, int], str]:
+def _xlsx_label_plan(ws, header_row: int = 0) -> Dict[Tuple[int, int], str]:
     """由“标签格”推断出要整格脱敏的数据格：先看右邻，再看下方。"""
     max_row = ws.max_row or 0
     max_col = ws.max_column or 0
     if not max_row or not max_col:
         return {}
     texts: Dict[Tuple[int, int], str] = {}
+    formula_cells: set[Tuple[int, int]] = set()
     for row in ws.iter_rows(min_row=1, max_row=max_row, max_col=max_col):
         for cell in row:
             if cell.value is None:
+                continue
+            if isinstance(cell.value, str) and cell.value.startswith("="):
+                formula_cells.add((cell.row, cell.column))
                 continue
             text = _cell_text(cell)
             if text:
@@ -816,14 +842,17 @@ def _xlsx_label_plan(ws) -> Dict[Tuple[int, int], str]:
     plan: Dict[Tuple[int, int], str] = {}
     for (r, c), t in labels.items():
         target = None
-        for cc in range(c + 1, min(c + 7, max_col + 1)):
-            pos = (r, cc)
-            if pos not in texts:
-                continue
-            if pos in labels or _is_labelish(texts[pos]):
-                break  # 右边还是字段名，说明这是表头行，改看下一行
-            target = pos
-            break
+        if not (header_row and r == header_row):
+            for cc in range(c + 1, min(c + 7, max_col + 1)):
+                pos = (r, cc)
+                if pos in formula_cells:
+                    break  # 右侧公式即标签对应值，绝不越过公式继续右找去吃其他列说明
+                if pos not in texts:
+                    continue
+                if pos in labels or _is_labelish(texts[pos]):
+                    break  # 右边还是字段名，说明这是表头行，改看下一行
+                target = pos
+                break
         if target is not None:
             if target not in plan and _cell_fits(texts[target], t):
                 plan[target] = t
@@ -906,7 +935,7 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
             for ws in wb.worksheets:
                 header_row, col_types = _xlsx_header(ws)
                 data_start = _data_start_row(ws, header_row) if header_row else 0
-                plan = _xlsx_label_plan(ws)
+                plan = _xlsx_label_plan(ws, header_row=header_row)
                 sheet_plans.append((ws, header_row, col_types, data_start, plan))
 
                 for (rr, cc), pt in plan.items():
@@ -1175,15 +1204,19 @@ def extract_pdf_text(src: str) -> Tuple[str, List[str]]:
             notes.append("PDF 已加密，无法读取文字层")
             return "", notes
     chunks: List[str] = []
+    has_real_text = False
     for i, page in enumerate(reader.pages, 1):
         try:
             page_text = page.extract_text() or ""
         except Exception:
             page_text = ""
+        if page_text.strip():
+            has_real_text = True
         chunks.append(f"===== 第 {i} 页 =====\n{page_text.strip()}\n")
-    text = "\n".join(chunks)
-    if not text.strip():
+    if not has_real_text:
         notes.append("PDF 无文字层（可能是扫描件），需先 OCR 才能脱敏")
+        return "", notes
+    text = "\n".join(chunks)
     return text, notes
 
 
