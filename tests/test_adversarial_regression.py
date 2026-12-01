@@ -1,0 +1,476 @@
+# -*- coding: utf-8 -*-
+"""高强度对抗回归测试套件（236 条单句样本 + 引擎机制边界断言）。
+
+覆盖 Stage 1 修复的核心脱敏漏洞与稳定性基线：
+1. 零未捕获异常（税号 15/20 位崩溃清零）
+2. 纯规则模式 100% 幂等（236/236）
+3. 纯规则与 NER 增强模式 100% 还原一致（236/236）
+4. P0 高危泄漏（邮箱中文粘连、身份证 X/83/分隔、对公银行账号、JSON/Python/中文/URI/云密钥）全部拦截
+5. P0/P1 高频误脱与多脱（2 字地名跨词、村镇动词、泛称机构、机构合并、地址跨句/跨行、Vault 跨句污染）修复验证
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from typing import Dict, List
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from piimask.engine import Masker
+from piimask.ner import NERDetector, is_ner_available
+from piimask.vault import Vault
+
+
+# ---------------------------------------------------------------------------
+# 校验位构造辅助
+# ---------------------------------------------------------------------------
+_ID_W = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
+_ID_C = "10X98765432"
+
+
+def _make_id18(prefix17: str) -> str:
+    total = sum(int(c) * w for c, w in zip(prefix17, _ID_W))
+    return prefix17 + _ID_C[total % 11]
+
+
+def _make_bad_id18(prefix17: str) -> str:
+    good = _make_id18(prefix17)
+    return prefix17 + ("0" if good[-1] != "0" else "1")
+
+
+_USCC_CHARS = "0123456789ABCDEFGHJKLMNPQRTUWXY"
+_USCC_W = (1, 3, 9, 27, 19, 26, 16, 17, 20, 29, 25, 13, 8, 24, 10, 30, 28)
+
+
+def _make_uscc(prefix17: str) -> str:
+    total = sum(_USCC_CHARS.index(c) * w for c, w in zip(prefix17, _USCC_W))
+    chk = 31 - total % 31
+    if chk == 31:
+        chk = 0
+    return prefix17 + _USCC_CHARS[chk]
+
+
+def _make_bad_uscc(prefix17: str) -> str:
+    good = _make_uscc(prefix17)
+    return prefix17 + ("A" if good[-1] != "A" else "B")
+
+
+def _make_luhn(prefix: str) -> str:
+    tmp = [int(c) for c in prefix] + [0]
+    total = 0
+    for i, d in enumerate(reversed(tmp)):
+        if i % 2 == 1:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return prefix + str((10 - (total % 10)) % 10)
+
+
+def _make_bad_luhn(prefix: str) -> str:
+    good = _make_luhn(prefix)
+    return prefix + str((int(good[-1]) + 1) % 10)
+
+
+ID_VALID_NUM = _make_id18("11010519900307001")
+ID_VALID_X = next(_make_id18(f"11010519900307{k:03d}") for k in range(100) if _make_id18(f"11010519900307{k:03d}").endswith("X"))
+ID_INVALID_X = next(f"33010619880512{k:03d}X" for k in range(100) if not _make_id18(f"33010619880512{k:03d}").endswith("X"))
+ID_INVALID_DIGIT = _make_bad_id18("33010619880512001")
+ID_HK_81 = _make_id18("81000019950615001")
+ID_MO_82 = _make_id18("82000019921001001")
+ID_TW_83 = _make_id18("83000019910228001")
+
+USCC_VALID = _make_uscc("91110108MA01ABCD2")
+USCC_INVALID = _make_bad_uscc("91330683146384600")
+USCC_FAKE_ORDER = _make_uscc("9120240501ABCDE12")
+
+CARD_16_VALID = _make_luhn("622202100112345")
+CARD_19_VALID = _make_luhn("622848001812345678")
+CARD_16_INVALID = _make_bad_luhn("120202070990012")
+CARD_19_INVALID = _make_bad_luhn("120202070990012345")
+ORDER_16_LUHN = _make_luhn("202505010000000")
+SEQ_16_LUHN = _make_luhn("123456789012345")
+
+
+def _build_cases() -> Dict[str, str]:
+    cases: List[str] = [
+        # 1. IDCARD (14)
+        f"申请人身份证号：{ID_VALID_NUM}。",
+        f"证件号码为{ID_VALID_X}，请核验。",
+        f"证件号码为{ID_VALID_X.lower()}，请核验。",
+        f"身份证：{ID_VALID_NUM[:6]} {ID_VALID_NUM[6:14]} {ID_VALID_NUM[14:]}",
+        f"身份证：{ID_VALID_NUM[:6]}-{ID_VALID_NUM[6:14]}-{ID_VALID_NUM[14:]}",
+        f"手误登记身份证号{ID_INVALID_DIGIT}，请确认。",
+        f"手误登记身份证号{ID_INVALID_X}，请确认。",
+        "一代身份证号码为110105790307001，仍在使用。",
+        "未成年人15位老号110105050307001测试。",
+        f"香港居民居住证：{ID_HK_81}。",
+        f"澳门居民居住证：{ID_MO_82}。",
+        f"台湾居民居住证：{ID_TW_83}。",
+        f"日志记录ID{ID_VALID_NUM}与SFZ{ID_VALID_NUM}已提交。",
+        "系统流水号110001202405010001，批次号310101250101001已完成。",
+        # 2. USCC / TAXNO (10)
+        f"统一社会信用代码：{USCC_VALID}。",
+        f"统一社会信用代码：{USCC_VALID.lower()}。",
+        f"信用代码{USCC_INVALID}与工商公示不一致。",
+        f"物流跟踪号{USCC_FAKE_ORDER}已签收。",
+        f"信用代码：{USCC_VALID[:6]}-{USCC_VALID[6:14]}-{USCC_VALID[14:]}。",
+        "纳税人识别号：330106123456789。",
+        "税号 330106123456789 已核销。",
+        "企业老税号为330106789012345，需换证。",
+        "税号：33010612345678x，请核对。",
+        "税务登记号：33010691330106123456。",
+        # 3. BANK (14)
+        f"个人借记卡号：{CARD_16_VALID}。",
+        f"收款卡号：{CARD_19_VALID}。",
+        f"卡号：{CARD_16_VALID[:4]} {CARD_16_VALID[4:8]} {CARD_16_VALID[8:12]} {CARD_16_VALID[12:]}。",
+        f"卡号：{CARD_16_VALID[:4]}-{CARD_16_VALID[4:8]}-{CARD_16_VALID[8:12]}-{CARD_16_VALID[12:]}。",
+        f"卡号：{CARD_19_VALID[:4]} {CARD_19_VALID[4:10]} {CARD_19_VALID[10:]}。",
+        f"卡号：{CARD_16_VALID[:4]}\u3000{CARD_16_VALID[4:8]}\u3000{CARD_16_VALID[8:12]}\u3000{CARD_16_VALID[12:]}。",
+        f"银行账号：{CARD_19_INVALID}，对公账户：{CARD_16_INVALID}。",
+        "对公基本户账号：120202070990012，一般户：330016161350。",
+        f"电商订单号{ORDER_16_LUHN}，结算流水号{SEQ_16_LUHN}。",
+        "开户银行：中国工商银行杭州西湖支行账号1202020709900123456。",
+        "开户行 中国建设银行北京中关村支行。",
+        "开户银行：中国农业银行股份有限公司浙江省杭州高新技术产业开发区科技城支行。",
+        "开户银行：见附件一，收款银行：暂无。",
+        "开户行：招商银行杭州分部-高新支行/科技园网点。",
+        # 4. PHONE / TEL (16)
+        "联系电话：13800138000，备用：+86 13912345678，国际：0086-18688889999。",
+        "海外格式：(86)13800138000，(+86) 13900139000。",
+        "拨打138.0013.8000或138—0013—8000联系客服。",
+        "紧急手机：1380-013-8000 或 1380 013 8000。",
+        "log: tel13800138000, id=13800138000abc。",
+        "全角号码：１３８００１３８０００。",
+        "本次预算金额15000000001元，物料编码13900000000件。",
+        "座机：(010)88886666，杭州：（0571）88886666，分机(021)-55556666。",
+        "电话：010-88886666 2025年签约生效。",
+        "传真：0571-88886666转123456，另一部0571-88886666-801。",
+        "单据代码011002100311，补零单号00000012345，版本号01012345678。",
+        "全国服务热线400-800-8888，客服800-820-1234，短号95588。",
+        "联系人手机13758533712请回复。",
+        "致电057188886666预约。",
+        "新号段16600112233、19988776655、14711223344。",
+        "编号02025010101已归档。",
+        # 5. EMAIL (10)
+        "邮箱：zhang.san+work@sub.company-tech.com.cn。",
+        "联系邮箱zhangsan@company.com，请查收。",
+        "请发至zhangsan@qq.com确认收悉。",
+        "发送邮件至wangwu@163.com或li@test.cn即可。",
+        "邮件（alice@demo.org）及\"bob@demo.net\"。",
+        "非标写法：张三@company.com 或 admin@公司.com。",
+        "安装依赖npm@10.2.0，并在群里@所有人通知。",
+        "本地账户dev@localhost，内网测试root@intranet。",
+        "极短邮箱a@b.cn与x@y.io。",
+        "异常域名test@my_domain.com或a_b@c-d.com。",
+        # 6. MISC_ID (20)
+        "护照号：E12345678，旧版G87654321，电子EA1234567。",
+        "小写e12345678，外交D12345678，公务P12345678，外国护照US98765432。",
+        "设备型号E20250101，批次G20241231，零件号EA1234567，物料EB1234567。",
+        "车牌：京A88888，新能源浙AD12345，挂车沪A1234挂，教练浙A1234学。",
+        "车牌京A·88888，浙A·D12345，沪A 12345，粤B-88888，小写京a88888。",
+        "使馆使224001，领馆粤Z8888港，武警WJ京12345。",
+        "设备批次新A202401，传感器云S202401，产品京B1234567。",
+        "微信号：wx_test_12345，QQ：123456789，钉钉ID：ding_abc99。",
+        "微信号为wx_test_12345，请加QQ号123456789，微信zhangsan888。",
+        "微信：_wx_12345，微信：wx_very_long_account_name_2025。",
+        "企业微信：wecom_user1，抖音号：dy_889900，Telegram：@dev_alice。",
+        "服务器IP：192.168.1.100，公网203.0.113.45，环回127.0.0.1。",
+        "升级至v1.2.3.4，环境JDK 1.8.0.321，浏览器Chrome 120.0.6099.130。",
+        "依据第1.2.3.4条及编号10.20.30.40规定执行。",
+        "无效地址999.888.1.1或256.1.1.1不应脱敏。",
+        "IPv6主机2001:0db8:85a3:0000:0000:8a2e:0370:7334与缩写2001:db8::1。",
+        "放行网段10.0.0.0/24与端口172.16.0.5:8080。",
+        "车牌号京A88888已入库。",
+        "QQ：1234，微信：abcd。",
+        "护照号E12345678已过期。",
+        # 7. SECRET (14)
+        '{"password": "SuperSecret123", "api_key": "abc12345678"}',
+        "{'password': 'SuperSecret123', 'client_secret': 'xyz_987654321'}",
+        "密码：Abc123456!，初始密码：123456，登录密码：P@ssw0rd，密钥：my_secret_key_99，授权码：auth_998877。",
+        '配置 password="my pass word" 与 secret=\'hello world 123\'。',
+        "Header: Authorization: Bearer abcdef1234567890abcdef。",
+        "Keys: LTAI5t8A9B0C1D2E3F4G, AIzaSyD8901234567890123456789, gho_1234567890abcdefghij123456, xoxb-123456-789012-abcdef。",
+        "postgres://admin:p@ssword123@db.internal.com:5432/prod",
+        "说明：token: 用于身份验证，password=必填项，secret: 请向管理员申请，api_key=your_api_key_here，password=null。",
+        "注意：token=1000 或 max_tokens=4096 属于模型参数。",
+        "export SECRET_KEY=prod_key_99887766\nAPI_SECRET=live_1234567890",
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA1234567890\n-----END RSA PRIVATE KEY-----",
+        "OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef1234567890",
+        "aws_access_key_id = AKIAIOSFODNN7EXAMPLE",
+        # 8. NAME (32)
+        "致张伟先生：请王建国先生审阅，并联系李四女士。",
+        "感谢王先生支持，李女士表示同意，赵总已批示。",
+        "联系人：林心如，经办人：刘若英，负责人：杨过，姓名：王为民，姓名：李向阳。",
+        "姓名：赵本山，姓名：陈时中，姓名：张月华，姓名：王日升，姓名：高义，姓名：李在明。",
+        "联系人：王志工，经办人：陈建工，负责人：刘海师。",
+        "姓名：仝伟，联系人：冼明，负责人：谌强，经办人：楚天，姓名：储亮，姓名：操勇。",
+        "联系人：欧阳修，经办人：司马迁，负责人：第五明，签约人：诸葛亮。",
+        "姓名：阿卜杜拉·买买提，联系人：古丽娜尔•艾力，无标签买买提·吐尔逊前往现场。",
+        "姓名：买买提.吐尔逊，经办人：迪丽热巴.木拉提。",
+        "联系人：Michael Wang，代表John Smith签署了协议。",
+        "签字人：张伟、李强、王芳、赵敏共同确认。",
+        "会议纪要：张伟李强共同出席并发表意见。",
+        "客户方案已提交，保障用户安全，提升客户体验。",
+        "对方全额退款，对方明确表示同意，对方和解协议，对方费用由对方承担。",
+        "编制方案如下，编制成果验收，编制项目预算，编制说明见附表。",
+        "员工安全培训，维护员工关系，客户关系管理，客户高管出席，患者康复出院。",
+        "项目经理安排会议，主任医师查房，老师傅手艺精湛。",
+        "本单由高管确认，由商家确认，由安全负责，由项目负责，由文秘办理，由华东负责。",
+        "方案：13800138000，常驻，13800138000，测试（13800138000）。",
+        "陈大锤与李铁牛在食堂讨论，林黛玉和贾宝玉也到了。",
+        "法定代表人：张伟，财务负责人：周敏，办税员：吴磊。",
+        "姓名：张 伟，联系人：王 建 国。",
+        "经办人为张伟，联系人是李强，负责人系王芳。",
+        "由张伟主任负责，经李强经理审核，与王芳律师确认。",
+        "代表大会召开，委托事项已办结，申请人的权利。",
+        "股东大会决议，董事会会议记录，监事会报告。",
+        "采购人应当依法公示，收货人地址见下表。",
+        "项目经理胡说一通，由高先生与胡先生签字。",
+        "姓名：王公，联系人：张公司，负责人：李单位。",
+        "联系人：张欧阳华，经办人：易烊千玺。",
+        "客服中心电话，销售员业绩考核，业务员培训手册。",
+        "姓名：\n张伟\n手机：13800138000",
+        # 9. ORG_TAX (26)
+        "涉及互联网公司、房地产公司、商业银行、地方政府、人民法院、基层法院。",
+        "提交审计委员会、律师事务所、会计师事务所、云计算中心、政务服务中心。",
+        "就读职业技术学院，入住五星级酒店，设立境外子公司，成立控股集团。",
+        "请向省级税务局、基层税务所及主管税务分局咨询。",
+        "单位：人民币（银行间），单位：社会平均工资，单位：项目部考核，单位：万元/公司。",
+        "委托北京华远科技有限公司，起诉上海星辰贸易有限公司，签约杭州西湖软件有限公司。",
+        "原告北京光明建筑工程有限公司诉被告杭州明德实业有限公司买卖合同纠纷。",
+        "甲方杭州明德实业有限公司与乙方宁波海天机械集团有限公司约定。",
+        "根据上海市市场监督管理局规定，前往中国工商银行办理，报送杭州市西湖区税务局审核。",
+        "投保公司为中国平安财产保险股份有限公司浙江分公司杭州市西湖区支公司。",
+        "开户行为中国建设银行股份有限公司浙江省分行营业部，转入杭州银行营业部。",
+        "主管机关为国家税务总局新疆维吾尔自治区乌鲁木齐市高新技术产业开发区税务局。",
+        "字节跳动与拼多多展开竞争，美团和宁德时代达成合作，小红书和哔哩哔哩联合发布。",
+        "Apple Inc.与Microsoft Corporation及OpenAI签订技术许可协议。",
+        "关于《杭州星河科技有限公司章程》及“北京云海数据中心”的批复。",
+        "采购方：杭州市美好的明天科技有限公司，收款方：上海那年花开餐饮有限公司。",
+        "合作方为大唐电信科技有限公司、新东方教育科技集团、中粮集团有限公司、小鹏汽车有限公司。",
+        "由浙江大华技术股份有限公司（以下简称大华股份）提供设备。",
+        "该工厂与该医院均系民营厂及民办学校，前往超市与药房。",
+        "主管税务所（科、分局）：国家税务总局杭州市西湖区税务局第一税务所。",
+        "税务机关：***税务局（已脱敏占位）。",
+        "供应商包括：阿里云计算有限公司、腾讯云科技有限公司、华为技术有限公司。",
+        "成立杭州第19届亚运会组委会及12345政务服务热线中心。",
+        "法院应当查明事实，银行不得擅自扣划，政府部门依法行政。",
+        "北京华远科技有限公司研发中心人工智能研究院。",
+        "由杭州市税务局稽查局立案调查，并移送第一稽查局。",
+        # 10. ADDR (18)
+        "住址：北京市朝阳区建国路88号。甲方应于本合同签订后5日内支付首付款。",
+        "地址：上海市浦东新区陆家嘴环路1000号，法定代表人：张伟，单位：上海星辰科技有限公司。",
+        "## 注册地址\n本条规定企业注册地址变更应当提前30日备案。",
+        "注册地址：与营业执照一致，详见附件二；办公地址：同上。",
+        "2024年全国资本市场表现平稳，第3季度消费市场回暖。",
+        "北京市消费市场规模扩大，上海市人才市场活跃。",
+        "早上乘坐12路公交车，换乘305路到终点站。",
+        "江苏省全域农村基础设施建设推进会及浙江省美丽乡村示范村评选。",
+        "2025年新天地商业模式与第2代智慧园区解决方案。",
+        "提出3条出路解决难题，排查5G网络线路故障，第1大道理论。",
+        "公司位于深圳市南山区科技园南路18号A栋1203室。",
+        "位于北京市海淀区知春路甲四十八号盈都大厦C座十五层。",
+        "公司已搬迁至中关村软件园二期西区，研发中心位于望京SOHO塔三。",
+        "办公点在上海张江高科技园区碧波路，研发部在西湖区文三路。",
+        "地址：北京。",
+        "地址：浙江省杭州市余杭区五常街道文一西路969号阿里巴巴西溪园区A区1号楼3单元12层1208室东侧研发工位及地下车库B2层C区018号车位附近。",
+        "联系地址：广东省深圳市福田区深南大道6008号特区报业大厦15楼 联系电话：0755-88889999",
+        "被告居住于江苏省南京市鼓楼区汉口路22号3幢2单元401室。",
+        # 11. PLACE (24)
+        "欢迎各位来宾莅临指导，祝您端午安康，身体安康。",
+        "退还担保定金，确保国家长治久安，做事四平八稳。",
+        "不要夸下海口，任务完成都可以提交，不要东山再起。",
+        "加上海外业务拓展，把东西安排妥当，保持中立态度。",
+        "积极沟通和解矛盾，会议顺延安排，保持和平发展。",
+        "举办盛大庆典，今天水电费已缴，泡一杯普洱茶。",
+        "他穿着中山装，购买阿里云服务器，使用华为云桌面。",
+        "切勿擅自贡献代码，召开高清远程会议，提升城市运力。",
+        "保持吉安平安，学习黄山精神，研究岳阳楼记。",
+        "活跃的开源社区与开发者社区，践行地球村理念，入住海边度假村。",
+        "建设特色小镇与工业重镇，江南鱼米之乡，春节返乡潮与送法下乡活动。",
+        "走过繁华街道，考察商业街道与步行街道，管理这条街道。",
+        "2025年迁至甘霖镇开展业务，前往甲山村调研，住在翠苑社区。",
+        "走访了该镇和邻村，巡查了老街和新兴街道。",
+        "推进京沪穗深四地联动，深化粤港澳大湾区与长三角协同。",
+        "高管前往硅谷、纽约、东京及新加坡出差考察。",
+        "周末去西湖散步，参观故宫博物院，游览长江大桥。",
+        "同仁堂药店购买中药，宝山钢铁产量提升，凤县与和县。",
+        "清晨朝阳升起，面向朝阳奔跑，天气晴朗。",
+        "此事大连通融，顺理成章，抚慰人心。",
+        "全盘锦上添花，荷泽万物。",
+        "雨过天晴，玉树临风，纯白色衬衫。",
+        "新昌县、嵊州市、余杭区、浦东新区、西双版纳傣族自治州。",
+        "济济一堂，南来北往，苏州园林工艺。",
+        # 12. BIZ_DOC (20)
+        "由于未取得不动产权证号暂缓办理，房产证号暂无。",
+        "房产证号：浙2020杭州市不动产权第001号已抵押给银行。",
+        "现持有京房权证海字第12345号房屋所有权证。",
+        "取得浙〔2020〕杭州市不动产权第001234号证书。",
+        "电商订单T20250501000000001已完成，物流单F20250501000000002已发货。",
+        "网站备案号：京ICP备2021001234号-1，批准文号：国药准字Z20050001，经营许可证号：浙卫消证字(2020)第0012号。",
+        "开具发票号码为24332000000123456789，发票代码为011002100311。",
+        "发票号：12345678，税票号码：87654321。",
+        "项目名称：杭州A、B地块改造项目，工程名称：钱塘江1期、2期治理工程。",
+        "项目名称：智慧园区改造已于昨日开工建设。",
+        "投资项目代码为2024-330106-70-03-088760，项目编码为PRJ20250001。",
+        "依据合同(2025)3号条款，详见附件(2024)1号，产品批次[2024]05号。",
+        "关于印发浙税函〔2025〕8号的通知，收到依据京政发〔2024〕1号。",
+        "国家市场监督管理总局令〔2024〕88号已公布。",
+        "下发京财税【2024】15号与沪税通【2025】108号文件。",
+        "税务机关代码：11010800000，税务代码为33010600。",
+        "备案号：暂未取得，批准文号：无适用项。",
+        "发票号码：2433 2000 0001 2345 6789。",
+        "杭州市未来科技城一期基础设施建设项目已通过验收。",
+        "根据下发杭税稽通〔2025〕12号决定。",
+        # 13. COMPLEX (10)
+        f"甲方：杭州星辰科技有限公司，统一社会信用代码：{USCC_VALID}，法定代表人：张伟，地址：浙江省杭州市西湖区文三路199号创业大厦A座502室，开户银行：中国工商银行杭州西湖支行，账号：{CARD_19_INVALID}，联系电话：0571-88886666，电子邮箱contact@xingchen.cn。",
+        f"经查，杭州明德实业有限公司（纳税人识别号：330106123456789）办税员王为民（身份证号：{ID_VALID_X}，手机：13800138000）于2025年3月申报房产编号F33068320240008241及不动产权证号浙(2020)杭州市不动产权第001234号时，主管税务机关国家税务总局杭州市西湖区税务局第一税务所下发杭税西通〔2025〕109号。",
+        f"原告北京光明建筑工程有限公司诉被告上海宏达贸易有限公司及第三人刘若英（住址：北京市海淀区中关村南大街5号，公民身份号码{ID_INVALID_X}）买卖合同纠纷一案，委托代理人李四律师（执业证号11101201810123456，电话13911112222，邮箱lisi@lawfirm.cn）出庭。",
+        f"付款人：陈建工，付款卡号：{CARD_16_VALID[:4]} {CARD_16_VALID[4:8]} {CARD_16_VALID[8:12]} {CARD_16_VALID[12:]}，开户行 中国建设银行北京分行，收款单位：深圳华大智造科技股份有限公司，收款账号：{CARD_16_INVALID}，附言：支付订单{ORDER_16_LUHN}货款，发票号码24332000000123456789。",
+        "[2025-05-01 14:22:10] ERROR auth-service 10.24.18.92:8080 - Login failed for user zhangwei@corp.com (tel:13800138000, wx:wx_zhang99), DB=postgres://app:my@pass@10.24.18.10:5432/core, token=sk-proj-1234567890abcdef123456, version=v2.4.1.0",
+        "客服：您好，请提供订单号。\n用户：订单2025050112345678，我是致远先生，电话(021)62345678，住上海市徐汇区漕河泾开发区宜山路900号B栋3楼，微信发您wx_zhiyuan88，邮箱发zhiyuan@qq.com请尽快处理。",
+        f"个人简历：姓名 司马光，民族 维吾尔族，曾用名 阿卜杜拉·买买提，身份证 {ID_VALID_NUM}，现居杭州市余杭区仓前街道欧美金融城T2栋1801室，紧急联系人 张月华（18612345678），曾任职于字节跳动和杭州海康威视数字技术股份有限公司。",
+        "患者张安康（110105197506010012）因突发不适入住北京协和医院心内科，家属王和平（13500135000）签字确认，主治医师林心如，报销地医保局：北京市医疗保障局。",
+        "关于印发浙财税〔2025〕18号及京财税【2025】2号的通知：各市县财政局、税务局，现将2025年城镇土地使用税、农村集体经济组织减免及杭州市西湖区灵隐街道白乐桥村试点名单公布如下，联系人：第五天，电话：0571-87654321。",
+        "浙江嵊州农村商业银行股份有限公司甘霖支行位于浙江省绍兴市嵊州市甘霖镇振兴路108号，负责人：赵本山，车牌：浙D·88990。",
+        # 14. NER (8)
+        ("这是一段用于测试滑动窗口边界的长文本填充内容，探讨企业合规管理制度与内部控制规范的通用原则，不涉及具体个人隐私数据。" * 7)[:396] + "张伟和北京星河科技有限公司达成协议" + "，后续流程按照标准化制度执行。",
+        "出席人员有张伟李强王芳赵敏。",
+        "阿里巴巴腾讯百度字节跳动联合发布倡议。",
+        "调研团队先后前往北京上海广州深圳杭州成都。",
+        "本次培训涵盖人工智能、大语言模型、云计算、区块链、民法典、增值税、企业所得税、Python与Java架构。",
+        "经董事会、监事会、股东大会审议通过，符合中华人民共和国公司法及清明节假期安排。",
+        "请由[[NAME_1]]转交刘晓庆，再由王铁柱发送给[[ORG_1]]。",
+        "大家讨论方案和计划，推进项目落地并完成总结报告。",
+    ]
+    return {f"T{i + 1:03d}": txt for i, txt in enumerate(cases)}
+
+
+CASES = _build_cases()
+
+
+class TestAdversarialRegression(unittest.TestCase):
+    def test_01_all_236_cases_no_crash_restore_and_rules_idempotent(self) -> None:
+        self.assertEqual(len(CASES), 236)
+        use_ner_modes = (False, True) if is_ner_available() else (False,)
+        for cid, txt in CASES.items():
+            for use_ner in use_ner_modes:
+                with self.subTest(case=cid, use_ner=use_ner):
+                    v = Vault()
+                    m = Masker(v, use_ner=use_ner, audit_ner=False, whitelist=set(), blacklist=set())
+                    res1 = m.mask_text(txt)
+                    self.assertEqual(m.restore_text(res1.text), txt, f"{cid} restore failed")
+                    if not use_ner:
+                        res2 = m.mask_text(res1.text)
+                        self.assertEqual(res2.text, res1.text, f"{cid} pure-rules not idempotent")
+                        self.assertEqual(res2.total, 0, f"{cid} pure-rules second pass hit")
+
+    def test_02_p0_structured_leaks_fixed(self) -> None:
+        def mask_pure(text: str) -> str:
+            return Masker(Vault(), use_ner=False, audit_ner=False, whitelist=set(), blacklist=set()).mask_text(text).text
+
+        # Tax number crash & matching (T020, T024, T220)
+        self.assertIn("[[TAXNO_1]]", mask_pure(CASES["T020"]))
+        self.assertIn("[[TAXNO_1]]", mask_pure(CASES["T024"]))
+
+        # ID card: spaced, bad-check X, Taiwan 83 (T004, T005, T007, T012)
+        self.assertNotIn(ID_VALID_NUM[6:14], mask_pure(CASES["T004"]))
+        self.assertNotIn(ID_VALID_NUM[6:14], mask_pure(CASES["T005"]))
+        self.assertNotIn(ID_INVALID_X, mask_pure(CASES["T007"]))
+        self.assertNotIn(ID_TW_83, mask_pure(CASES["T012"]))
+
+        # Corporate non-Luhn / short bank accounts (T031, T032)
+        t31 = mask_pure(CASES["T031"])
+        self.assertNotIn(CARD_19_INVALID, t31)
+        self.assertNotIn(CARD_16_INVALID, t31)
+        self.assertNotIn("120202070990012", mask_pure(CASES["T032"]))
+
+        # Email CJK adjacency & separation (T056, T057, T058, T063, T064)
+        t56 = mask_pure(CASES["T056"])
+        self.assertTrue(t56.startswith("联系邮箱[[EMAIL_"), t56)
+        self.assertNotIn("zhangsan@qq.com", mask_pure(CASES["T057"]))
+        t58 = mask_pure(CASES["T058"])
+        self.assertNotIn("wangwu@163.com", t58)
+        self.assertNotIn("li@test.cn", t58)
+        t63 = mask_pure(CASES["T063"])
+        self.assertNotIn("a@", t63)
+        self.assertIn("与", t63)
+
+        # Secrets: JSON, Python dict, Chinese labels, Bearer, cloud keys, URI with @, env (T085-T091, T094)
+        for cid in ("T085", "T086", "T087", "T089", "T090", "T091", "T094"):
+            out = mask_pure(CASES[cid])
+            self.assertIn("[[SECRET_", out, f"{cid} failed: {out}")
+        self.assertNotIn("SuperSecret123", mask_pure(CASES["T085"]))
+        self.assertNotIn("p@ssword123", mask_pure(CASES["T091"]))
+        self.assertNotIn("AIzaSyD8901234567890123456789", mask_pure(CASES["T090"]))
+
+    def test_03_false_positives_and_overmasking_fixed(self) -> None:
+        def mask_pure(text: str) -> str:
+            return Masker(Vault(), use_ner=False, audit_ner=False, whitelist=set(), blacklist=set()).mask_text(text).text
+
+        # Non-PII IDs/orders/versions/clauses/placeholders untouched
+        for cid in ("T014", "T018", "T033", "T045", "T049", "T067", "T071", "T077", "T078", "T092", "T093",
+                    "T111", "T112", "T113", "T114", "T116", "T131", "T132", "T133", "T135", "T160",
+                    "T175", "T176", "T178", "T180", "T184", "T185", "T186", "T199", "T210"):
+            self.assertEqual(mask_pure(CASES[cid]), CASES[cid], f"{cid} should not false-positive")
+
+        # Tel does not eat year (T047)
+        t47 = mask_pure(CASES["T047"])
+        self.assertIn("2025年签约生效", t47)
+
+        # Address does not swallow clause/fields/markdown heading, and keeps A栋/C座 (T157-T159, T167, T168)
+        self.assertIn("甲方应于本合同签订后5日内支付首付款", mask_pure(CASES["T157"]))
+        t158 = mask_pure(CASES["T158"])
+        self.assertIn("法定代表人：[[NAME_1]]", t158)
+        self.assertIn("单位：[[ORG_1]]", t158)
+        self.assertEqual(mask_pure(CASES["T159"]), CASES["T159"])
+        self.assertNotIn("A栋1203室", mask_pure(CASES["T167"]))
+        self.assertNotIn("C座十五层", mask_pure(CASES["T168"]))
+
+        # Orgs do not merge across 诉/与 (T137, T138)
+        t137 = mask_pure(CASES["T137"])
+        self.assertIn("原告[[ORG_1]]诉被告[[ORG_2]]", t137)
+        t138 = mask_pure(CASES["T138"])
+        self.assertIn("甲方[[ORG_1]]与乙方[[ORG_2]]", t138)
+
+        # Name fixes (T099, T101, T103, T109)
+        t99 = mask_pure(CASES["T099"])
+        self.assertEqual(t99, "致[[NAME_1]]先生：请[[NAME_2]]先生审阅，并联系[[NAME_3]]女士。")
+        t103 = mask_pure(CASES["T103"])
+        self.assertEqual(t103, "联系人：[[NAME_1]]，经办人：[[NAME_2]]，负责人：[[NAME_3]]。")
+        t109 = mask_pure(CASES["T109"])
+        self.assertEqual(t109, "签字人：[[NAME_1]]、[[NAME_2]]、[[NAME_3]]、[[NAME_4]]共同确认。")
+
+    def test_04_vault_recall_cross_sentence_isolation(self) -> None:
+        # M01: 高明 / 来宾 must not pollute normal business sentences
+        v_a = Vault()
+        m_a = Masker(v_a, use_ner=False, audit_ner=False, whitelist=set(), blacklist=set(), use_vault_terms=True)
+        m_a.mask_text("联系人：高明，客户方案已确认，欢迎来宾。")
+        s2 = "这套技术方案非常高明，能够有效提升来宾接待效率。"
+        self.assertEqual(m_a.mask_text(s2).text, s2)
+
+        # M02: 上海 / 张伟 must not split 加上海外 or 张伟大的事业 across jieba word boundaries
+        v_b = Vault()
+        m_b = Masker(v_b, use_ner=False, audit_ner=False, whitelist=set(), blacklist=set(), use_vault_terms=True)
+        m_b.mask_text("负责人：张伟，前往北京市和上海市考察。")
+        out_b = m_b.mask_text("加上海外业务，张伟大的事业。").text
+        self.assertEqual(out_b, "加上海外业务，张伟大的事业。")
+
+    def test_05_annotate_idempotency(self) -> None:
+        v = Vault()
+        m = Masker(v, use_ner=False, audit_ner=False, whitelist=set(), blacklist=set())
+        raw = "公司：杭州星辰(集团)有限公司，联系人：张伟。"
+        masked = m.mask_text(raw).text
+        ann1 = m.restore_text(masked, annotate=True)
+        ann2 = m.restore_text(ann1, annotate=True)
+        self.assertEqual(ann1, ann2)
+
+
+if __name__ == "__main__":
+    unittest.main()

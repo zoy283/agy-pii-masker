@@ -106,29 +106,29 @@ class TestPluginE2E(unittest.TestCase):
     def test_1_flat_whitelist_crud_and_bypass(self):
         wl_path = self.base / "whitelist.json"
         self.assertTrue(add_word("管理组", wl_path))
-        self.assertTrue(add_word("外设门市部", wl_path))
+        self.assertTrue(add_word("星辰外设门市部", wl_path))
         self.assertFalse(add_word("管理组", wl_path))
 
         raw_json = json.loads(wl_path.read_text(encoding="utf-8"))
         self.assertIsInstance(raw_json, list)
-        self.assertEqual(set(raw_json), {"管理组", "外设门市部"})
+        self.assertEqual(set(raw_json), {"管理组", "星辰外设门市部"})
 
         words = load_whitelist(wl_path)
         vault = Vault()
         masker = Masker(vault, use_ner=False, whitelist=words)
-        text = "联系人：张三，手机号 13800138000，由管理组负责送达通知书。"
+        text = "联系人：张三，手机号 13800138000，由星辰外设门市部负责送达通知书。"
         res = masker.mask_text(text)
 
         self.assertIn("[[NAME_1]]", res.text)
         self.assertIn("[[PHONE_1]]", res.text)
         self.assertNotIn("张三", res.text)
         self.assertNotIn("13800138000", res.text)
-        self.assertIn("管理组", res.text)
-        self.assertIn("管理组", [v for _, v in masker.whitelisted_hits])
+        self.assertIn("星辰外设门市部", res.text)
+        self.assertIn("星辰外设门市部", [v for _, v in masker.whitelisted_hits])
 
         self.assertTrue(remove_word("管理组", wl_path))
         self.assertFalse(remove_word("不存在词条", wl_path))
-        self.assertEqual(load_whitelist(wl_path), {"外设门市部"})
+        self.assertEqual(load_whitelist(wl_path), {"星辰外设门市部"})
 
     # ------------------------------------------------------------------
     # 测试 2：Vault / restore_service 默认 masked_file_N.ext、历史 file_N / doc_N 与纯数字 N 兼容 + 编号列表防误伤 + restoredCount > 0
