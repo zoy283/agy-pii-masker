@@ -162,12 +162,18 @@ class Masker:
         whitelist: Optional[Iterable[str]] = None,
         blacklist: Optional[Iterable[str]] = None,
         use_vault_terms: bool = False,
+        ner_auto_threshold: float = 0.78,
+        ner_review_threshold: float = 0.50,
     ) -> None:
         self.vault = vault
         self.extra_rules = list(extra_rules)
         self.enabled = set(enabled_types) if enabled_types else None
         self.use_ner = use_ner
         self.audit_ner = audit_ner
+        self.ner_auto_threshold = float(ner_auto_threshold)
+        self.ner_review_threshold = float(ner_review_threshold)
+        self._pending_ner_alerts: List[Tuple[str, str]] = []
+        self._last_ner_ran: bool = False
         if whitelist is not None:
             self.whitelist = {str(w).strip() for w in whitelist if str(w).strip()}
         else:
@@ -223,7 +229,24 @@ class Masker:
 
     # -- 检测 -------------------------------------------------------------
     def detect(self, text: str, whole_cells: bool = False) -> List[Span]:
-        spans = rules.find_all(text, self.extra_rules, use_ner=self.use_ner)
+        spans = rules.find_all(text, self.extra_rules, use_ner=False)
+        review_candidates: List[Tuple[int, int, str, float]] = []
+
+        if self.use_ner and text:
+            try:
+                from .ner import NERDetector
+
+                det = NERDetector.get_instance()
+                if det is not None:
+                    self._last_ner_ran = True
+                    scored = det.find_scored_spans(text, min_conf=self.ner_review_threshold)
+                    for s, e, t, sc in scored:
+                        if sc >= self.ner_auto_threshold:
+                            spans.append((s, e, t))
+                        else:
+                            review_candidates.append((s, e, t, sc))
+            except Exception:
+                pass
 
         if self.blacklist:
             bl_map = {w: "CUSTOM" for w in self.blacklist}
@@ -258,7 +281,29 @@ class Masker:
                     kept_spans.append(s)
             spans = kept_spans
 
-        return resolve_spans(spans, len(text))
+        chosen = resolve_spans(spans, len(text))
+
+        # Tier 2 中置信度候选收集（供后续 audit_ner_entities 单遍返回，避免二次 ONNX 推理）
+        if self.use_ner and self.audit_ner and review_candidates:
+            seen_alerts = set(self._pending_ner_alerts)
+            for s, e, t, _sc in review_candidates:
+                if any(s < ce and e > cs for cs, ce, _ in chosen):
+                    continue
+                val = text[s:e].strip()
+                if len(val) < 2 or rules.is_token(val):
+                    continue
+                if self.blacklist and val in self.blacklist:
+                    continue
+                if self.whitelist and val in self.whitelist:
+                    continue
+                if self.enabled is not None and t not in self.enabled:
+                    continue
+                pair = (t, val)
+                if pair not in seen_alerts:
+                    seen_alerts.add(pair)
+                    self._pending_ner_alerts.append(pair)
+
+        return chosen
 
     # -- 脱敏 -------------------------------------------------------------
     def mask_text(self, text: str, stats: Optional[dict] = None) -> MaskResult:
@@ -429,19 +474,48 @@ class Masker:
         return confident, suspects
 
     def audit_ner_entities(self, text: str, max_chars: int = 50000) -> List[Tuple[str, str]]:
-        """调用本地 NER 小模型对脱敏后的文本执行二次深度审查。
+        """返回本地 NER 模型识别出的疑似未脱敏实体列表 [(类型, 文本), ...]。
 
-        返回检测到的疑似残留实体列表 [(类型, 文本), ...]。
+        - 当 use_ner=True 且本次检测已运行过 NER（_last_ner_ran）时，直接消费 Tier 2 中置信缓存，
+          避免对同一文本重复执行 ONNX 推理；
+        - 当 use_ner=False 或未预先运行 detect() 时，对脱敏后文本执行单遍 NER 审查。
         """
         if not self.audit_ner or not text:
+            self._pending_ner_alerts = []
+            self._last_ner_ran = False
             return []
+
+        if self.use_ner and self._last_ner_ran:
+            pending = self._pending_ner_alerts
+            self._pending_ner_alerts = []
+            self._last_ner_ran = False
+            hits: List[Tuple[str, str]] = []
+            seen: set[Tuple[str, str]] = set()
+            for t, val in pending:
+                val_clean = val.strip()
+                if len(val_clean) < 2 or rules.is_token(val_clean):
+                    continue
+                if self.blacklist and val_clean in self.blacklist:
+                    continue
+                if self.whitelist and val_clean in self.whitelist:
+                    continue
+                if self.enabled is not None and t not in self.enabled:
+                    continue
+                if val_clean not in text:
+                    continue
+                pair = (t, val_clean)
+                if pair not in seen:
+                    seen.add(pair)
+                    hits.append(pair)
+            return hits
+
         try:
             from .ner import NERDetector
             det = NERDetector.get_instance()
             if not det:
                 return []
             scan_text = text if len(text) <= max_chars else text[:max_chars]
-            spans = det.find_spans(scan_text, min_conf=0.50)
+            spans = det.find_spans(scan_text, min_conf=self.ner_review_threshold)
             hits: List[Tuple[str, str]] = []
             for s, e, t in spans:
                 val = scan_text[s:e].strip()
