@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import sys
+import time
 import unittest
 from pathlib import Path
 from typing import Dict, List
@@ -366,10 +367,10 @@ class TestAdversarialRegression(unittest.TestCase):
                     m = Masker(v, use_ner=use_ner, audit_ner=False, whitelist=set(), blacklist=set())
                     res1 = m.mask_text(txt)
                     self.assertEqual(m.restore_text(res1.text), txt, f"{cid} restore failed")
-                    if not use_ner:
-                        res2 = m.mask_text(res1.text)
-                        self.assertEqual(res2.text, res1.text, f"{cid} pure-rules not idempotent")
-                        self.assertEqual(res2.total, 0, f"{cid} pure-rules second pass hit")
+                    res2 = m.mask_text(res1.text)
+                    mode_name = "hybrid-ner" if use_ner else "pure-rules"
+                    self.assertEqual(res2.text, res1.text, f"{cid} {mode_name} not idempotent")
+                    self.assertEqual(res2.total, 0, f"{cid} {mode_name} second pass hit")
 
     def test_02_p0_structured_leaks_fixed(self) -> None:
         def mask_pure(text: str) -> str:
@@ -470,6 +471,51 @@ class TestAdversarialRegression(unittest.TestCase):
         ann1 = m.restore_text(masked, annotate=True)
         ann2 = m.restore_text(ann1, annotate=True)
         self.assertEqual(ann1, ann2)
+
+    @unittest.skipUnless(is_ner_available(), "NER 模型或 onnxruntime 未安装")
+    def test_06_stage2_ner_quality_and_latency(self) -> None:
+        def mask_hybrid(text: str) -> str:
+            return Masker(Vault(), use_ner=True, audit_ner=True, whitelist=set(), blacklist=set()).mask_text(text).text
+
+        # 紧邻姓名拆分 (T230) 与地名列表拆分 (T232)
+        t230 = mask_hybrid(CASES["T230"])
+        self.assertEqual(t230, "出席人员有[[NAME_1]][[NAME_2]][[NAME_3]][[NAME_4]]。")
+        t232 = mask_hybrid(CASES["T232"])
+        self.assertEqual(t232, "调研团队先后前往[[PLACE_1]][[PLACE_2]][[PLACE_3]][[PLACE_4]][[PLACE_5]][[PLACE_6]]。")
+
+        # 自由场景裸姓名 (T118)
+        t118 = mask_hybrid(CASES["T118"])
+        self.assertEqual(t118, "[[NAME_1]]与[[NAME_2]]在食堂讨论，[[NAME_3]]和[[NAME_4]]也到了。")
+
+        # 泛称机构/风景名胜/法规名称不误脱 (T124, T191, T234)
+        self.assertEqual(mask_hybrid(CASES["T124"]), CASES["T124"])
+        self.assertEqual(mask_hybrid(CASES["T191"]), CASES["T191"])
+        self.assertEqual(mask_hybrid(CASES["T234"]), CASES["T234"])
+
+        # 英文与代码日志零幻觉 (T013, T062, T080, T090)
+        self.assertEqual(mask_hybrid(CASES["T013"]), CASES["T013"])
+        self.assertEqual(mask_hybrid(CASES["T062"]), CASES["T062"])
+        self.assertEqual(mask_hybrid(CASES["T080"]), CASES["T080"])
+        self.assertEqual(mask_hybrid(CASES["T090"]), "Keys: [[SECRET_1]], [[SECRET_2]], [[SECRET_3]], [[SECRET_4]]。")
+
+        # 5000 字独一无二中文推理性能校验 (<= 6.0s)
+        det = NERDetector.get_instance()
+        self.assertIsNotNone(det)
+        surnames = "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许"
+        chars = "明华国建文平志强伟芳敏静磊军勇艳超杰秀英"
+        sentences = []
+        for idx in range(250):
+            s1 = surnames[idx % len(surnames)] + chars[idx % len(chars)]
+            s2 = surnames[(idx + 7) % len(surnames)] + chars[(idx + 11) % len(chars)]
+            sentences.append(f"第{idx:03d}条业务记录：{s1}和{s2}于2025年核验通过，提交审批备查。")
+        long_text = "".join(sentences)[:5000]
+        # 预热一次单例
+        det.find_scored_spans("张伟和李强核对文本。")
+        t0 = time.perf_counter()
+        spans = det.find_scored_spans(long_text)
+        elapsed = time.perf_counter() - t0
+        self.assertGreater(len(spans), 50)
+        self.assertLessEqual(elapsed, 6.0, f"5000 字推理耗时过长: {elapsed:.2f}s")
 
 
 if __name__ == "__main__":

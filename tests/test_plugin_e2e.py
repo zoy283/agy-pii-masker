@@ -299,13 +299,13 @@ class TestPluginE2E(unittest.TestCase):
                 self.assertEqual(tool_map[name]["_meta"]["ui"]["visibility"], ["app"])
 
             # 3) app_whitelist_add / remove（完全隔离在临时 wl_file）
-            wl_add = rpc("tools/call", {"name": "app_whitelist_add", "arguments": {"word": "管理组"}})
+            wl_add = rpc("tools/call", {"name": "app_whitelist_add", "arguments": {"word": "星辰外设门市部"}})
             self.assertFalse(wl_add["isError"])
             self.assertTrue(wl_add["structuredContent"]["added"])
-            self.assertIn("管理组", wl_add["structuredContent"]["whitelist"])
+            self.assertIn("星辰外设门市部", wl_add["structuredContent"]["whitelist"])
 
             # 4) app_mask_upload（返回会话私有 file，不返回全局 attachedFiles / modelContext）
-            raw_content = "联系人：张三，联系电话 13800138000，由管理组负责送达。\n"
+            raw_content = "联系人：张三，联系电话 13800138000，由星辰外设门市部负责送达。\n"
             mask_res = rpc(
                 "tools/call",
                 {
@@ -325,7 +325,7 @@ class TestPluginE2E(unittest.TestCase):
             self.assertEqual(lm["maskedName"], "masked_file_1.txt")
             self.assertEqual(lm["resourceUri"], "pii://masked/masked_file_1.txt")
             self.assertGreaterEqual(lm["maskedCount"], 2)
-            self.assertIn("管理组", lm["whitelisted"])
+            self.assertIn("星辰外设门市部", lm["whitelisted"])
 
             # 会话隔离：新会话调用 app_get_state 绝不返回其他会话的 attachedFiles 或 modelContext
             st_new = rpc("tools/call", {"name": "app_get_state", "arguments": {}})["structuredContent"]
@@ -340,7 +340,7 @@ class TestPluginE2E(unittest.TestCase):
             masked_text = read_res["contents"][0]["text"]
             self.assertIn("[[NAME_1]]", masked_text)
             self.assertIn("[[PHONE_1]]", masked_text)
-            self.assertIn("管理组", masked_text)
+            self.assertIn("星辰外设门市部", masked_text)
             self.assertNotIn("张三", masked_text)
             self.assertNotIn("13800138000", masked_text)
 
@@ -377,9 +377,9 @@ class TestPluginE2E(unittest.TestCase):
             self.assertNotIn("([[NAME_1]])", restored_body)
 
             # 7) app_whitelist_remove & app_remove_attached（兼容接口仅返回全局状态）
-            wl_rm = rpc("tools/call", {"name": "app_whitelist_remove", "arguments": {"word": "管理组"}})
+            wl_rm = rpc("tools/call", {"name": "app_whitelist_remove", "arguments": {"word": "星辰外设门市部"}})
             self.assertTrue(wl_rm["structuredContent"]["removed"])
-            self.assertNotIn("管理组", wl_rm["structuredContent"]["whitelist"])
+            self.assertNotIn("星辰外设门市部", wl_rm["structuredContent"]["whitelist"])
 
             rm_res = rpc("tools/call", {"name": "app_remove_attached", "arguments": {"masked_name": "file_1.txt"}})
             self.assertFalse(rm_res["isError"])

@@ -457,16 +457,16 @@ def main() -> int:
     with open(ner_file, "w", encoding="utf-8") as fh:
         fh.write(ner_raw)
 
-    # 纯规则未脱敏时，脱敏后二次审查应给出提示
+    # 关闭自动 NER（--no-ner）纯规则未脱敏时，脱敏后二次审查应给出提示
     rc_audit, out_audit = run_cli("mask", ner_file, "-o", os.path.join(edge, "ner_audit_out"),
-                                  "--vault", os.path.join(edge, "ner_audit_vault.json"))
+                                  "--vault", os.path.join(edge, "ner_audit_vault.json"), "--no-ner")
     check("NER 二次审查告警提示生效",
           rc_audit == 0 and "【二次审查提示】" in out_audit,
           f"rc={rc_audit}")
 
-    # 启用 --ner 参数时，裸实体被深度脱敏并可 100% 还原
+    # 默认混合引擎下（无需显式 --ner），裸实体被自动深度脱敏并可 100% 还原
     rc_mask, _ = run_cli("mask", ner_file, "-o", os.path.join(edge, "ner_masked"),
-                         "--vault", os.path.join(edge, "ner_vault.json"), "--ner")
+                         "--vault", os.path.join(edge, "ner_vault.json"))
     masked_ner = read_text(os.path.join(edge, "ner_masked", "ner_sample.txt"))[0]
     check("NER 增强脱敏（裸姓名/自由机构名）",
           rc_mask == 0 and "[[NAME_" in masked_ner and "[[ORG_" in masked_ner and "刘晓庆" not in masked_ner,

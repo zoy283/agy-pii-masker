@@ -136,6 +136,60 @@ class TestNER(unittest.TestCase):
         restored = masker.restore_text(res.text)
         self.assertEqual(restored, raw)
 
+    def test_wordpiece_english_no_hallucination(self):
+        """测试 WordPiece 分词下纯英文技术文本与系统日志不产生 NER 幻觉误报。"""
+        samples = [
+            "admin@dev.local",
+            "login failed from 192.168.1.1",
+            "Python 3.12.4",
+            "OpenAI API key",
+        ]
+        for text in samples:
+            spans = self.detector.find_spans(text, min_conf=0.50)
+            bad = [text[s:e] for s, e, t in spans if t in ("NAME", "ADDRESS", "PLACE")]
+            self.assertEqual(bad, [], f"不应在英文日志 {text!r} 中误检 {bad}")
+
+    def test_adjacent_entities_splitting(self):
+        """测试紧邻同类人名实体（无顿号分隔）能够被正确拆分为独立实体。"""
+        text = "出席人员有张伟李强王芳赵敏。"
+        spans = self.detector.find_spans(text, min_conf=0.50)
+        names = [text[s:e] for s, e, t in spans if t == "NAME"]
+        self.assertEqual(names, ["张伟", "李强", "王芳", "赵敏"])
+
+    def test_three_tier_arbitration_and_single_pass_audit(self):
+        """测试三态置信度仲裁与单遍 audit_ner_entities（不重复调用 ONNX 推理）。"""
+        from unittest.mock import patch
+
+        vault = Vault()
+        raw = "张伟与李四前往腾讯总部。"
+        # 构造一个高置信和一个中置信返回
+        fake_scored = [
+            (0, 2, "NAME", 0.92),   # Tier 1 >= 0.78 自动脱敏
+            (3, 5, "NAME", 0.65),   # Tier 2 [0.50, 0.78) 进入审查告警
+            (7, 9, "ORG", 0.85),    # Tier 1 >= 0.78 自动脱敏
+        ]
+        masker = Masker(
+            vault,
+            use_ner=True,
+            audit_ner=True,
+            whitelist=set(),
+            blacklist=set(),
+            ner_auto_threshold=0.78,
+            ner_review_threshold=0.50,
+        )
+        with patch.object(self.detector, "find_scored_spans", return_value=fake_scored) as m_scored, \
+             patch.object(self.detector, "find_spans", side_effect=AssertionError("不应触发二次 find_spans 推理")):
+            res = masker.mask_text(raw)
+            self.assertIn("[[NAME_1]]", res.text)
+            self.assertIn("[[ORG_1]]", res.text)
+            self.assertNotIn("张伟", res.text)
+            self.assertIn("李四", res.text)  # 中置信暂不自动脱敏
+            alerts = masker.audit_ner_entities(res.text)
+            self.assertEqual(alerts, [("NAME", "李四")])
+            self.assertEqual(m_scored.call_count, 1)
+            # 已被消费后再次调用审计应不再命中（无重复推理）
+            self.assertEqual(masker.audit_ner_entities(res.text), [])
+
 
 if __name__ == "__main__":
     unittest.main()

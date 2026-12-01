@@ -13,6 +13,7 @@ from typing import Dict, List, Optional, Sequence
 from . import __version__
 from .engine import Masker, count_tokens
 from .handlers import ALL_EXTS, FileResult, extract_all_text, output_name, process
+from .ner import is_ner_available
 from .rules import PRIORITY, TYPES, load_extra_rules
 from .vault import Vault
 
@@ -81,7 +82,7 @@ def _make_masker(args, vault: Vault) -> Masker:
         unknown = enabled - set(TYPES)
         if unknown:
             raise SystemExit(f"未知类型：{', '.join(sorted(unknown))}")
-    use_ner = bool(getattr(args, "ner", False))
+    use_ner = (not bool(getattr(args, "no_ner", False))) and is_ner_available()
     audit_ner = not bool(getattr(args, "no_audit_ner", False))
     return Masker(vault, extra_rules=extra, enabled_types=enabled, use_ner=use_ner, audit_ner=audit_ner)
 
@@ -312,7 +313,7 @@ def cmd_mask(args) -> int:
             print(f"   {os.path.basename(src)}  {TYPES.get(t, t)}  {shown}")
         print("   如属误报（普通编号），可用 --types 收窄规则或调整表头。")
         return 2
-    if ner_alerts and not getattr(args, "ner", False) and not getattr(args, "_reprocessed", False):
+    if ner_alerts and not getattr(args, "_reprocessed", False):
         entity_sources: Dict[Tuple[str, str], List[str]] = {}
         for r in results:
             for t, val in getattr(r, "ner_alerts", []):
@@ -369,7 +370,10 @@ def cmd_mask(args) -> int:
                     args._reprocessed = True
                     return cmd_mask(args)
             else:
-                print("   提示：若确认属于敏感隐私，可在脱敏命令中加上 `--ner` 参数自动将其脱敏并入库。")
+                if not masker.use_ner:
+                    print("   提示：若确认属于敏感隐私，可在脱敏命令中加上 `--ner` 参数（或去掉 `--no-ner`）自动将其脱敏并入库。")
+                else:
+                    print("   提示：以上为中置信度疑似实体，可在交互模式下按序号勾选脱敏，或通过自定义规则/黑名单处理。")
     if suspects:
         print()
         print(f"提示：另有 {suspects} 处“形似编号但未通过校验”的内容按普通数据保留"
@@ -520,6 +524,7 @@ def cmd_batch(args) -> int:
         vault=os.path.join(base, "vault.json"),
         types=None, rules=None, all=False, show_residual=False,
         ner=getattr(args, "ner", False),
+        no_ner=getattr(args, "no_ner", False),
         no_audit_ner=getattr(args, "no_audit_ner", False),
         non_interactive=getattr(args, "non_interactive", False),
     )
@@ -557,7 +562,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--types", help="只启用这些类型，逗号分隔，如 NAME,PHONE")
         sp.add_argument("--rules", help="外部 JSON 规则文件")
         sp.add_argument("--all", action="store_true", help="包含未知扩展名的文件（按文本尝试）")
-        sp.add_argument("--ner", action="store_true", help="启用本地 NER 小模型增强识别自由实体（裸姓名/机构名等）")
+        sp.add_argument("--ner", action="store_true", help="启用本地 NER 小模型增强识别（默认已启用，保留此参数以兼容旧脚本）")
+        sp.add_argument("--no-ner", action="store_true", help="关闭本地 NER 模型增强，仅使用规则引擎")
         sp.add_argument("--no-audit-ner", action="store_true", help="关闭脱敏后 NER 二次审查")
         sp.add_argument("--non-interactive", action="store_true", help="非交互模式（不提示用户输入）")
 
@@ -586,7 +592,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("batch", help="批量处理某个目录下直接放置的文件（out 里的快捷方式用）")
     sp.add_argument("action", choices=["mask", "restore"])
     sp.add_argument("directory", nargs="?", help="目录（默认当前目录）")
-    sp.add_argument("--ner", action="store_true", help="启用本地 NER 小模型增强脱敏")
+    sp.add_argument("--ner", action="store_true", help="启用本地 NER 小模型增强脱敏（默认已启用，保留以兼容旧脚本）")
+    sp.add_argument("--no-ner", action="store_true", help="关闭本地 NER 模型增强，仅使用规则引擎")
     sp.add_argument("--no-audit-ner", action="store_true", help="关闭脱敏后 NER 二次审查")
     sp.add_argument("--non-interactive", action="store_true", help="非交互模式（不提示用户输入）")
     sp.set_defaults(func=cmd_batch)
