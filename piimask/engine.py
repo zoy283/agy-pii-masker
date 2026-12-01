@@ -437,6 +437,75 @@ def _calibrate_rule_and_ner_spans(
     return calibrated_rules + calibrated_ner
 
 
+_ALERT_TYPE_PRIO = {"PROJECT": 6, "ORG": 5, "TAXORG": 4, "NAME": 3, "ADDRESS": 2, "PLACE": 1}
+_ALERT_SUBSTR_COMPAT = frozenset({"ORG", "PLACE", "PROJECT", "ADDRESS", "TAXORG"})
+
+
+def consolidate_ner_alerts(
+    alerts: Sequence[Tuple[str, str]],
+    masked_compacts: Optional[set[str]] = None,
+) -> List[Tuple[str, str]]:
+    """对二次审查告警做泛称/插空残片过滤、同文本多类型去重及包含子串合并。"""
+    if not alerts:
+        return []
+    try:
+        from .ner import _GENERIC_ENTITY_NOISE
+    except Exception:
+        _GENERIC_ENTITY_NOISE = frozenset()
+
+    # Step 1: 过滤无效、泛称、插空残片与已完全脱敏词条，并按同紧凑文本保留最高优先级类型
+    best_by_compact: Dict[str, Tuple[int, str, str]] = {}
+    order = 0
+    for raw_t, raw_v in alerts:
+        t = str(raw_t or "").strip().upper() or "ORG"
+        val = str(raw_v or "").strip()
+        if len(val) < 2 or rules.is_token(val):
+            continue
+        if val in _GENERIC_ENTITY_NOISE or val in rules._ORG_GENERIC_EXACT:
+            continue
+        if _CJK_SPACE_GAP_RE.search(val):
+            toks = [tok for tok in _HSPACE_RE.split(val) if tok]
+            if sum(1 for tok in toks if len(tok) == 1 and _CJK_SINGLE_CHAR_RE.match(tok)) >= 2:
+                continue
+        compact = _compact_cjk_spaces(val)[0]
+        if len(compact) < 2 or compact in _GENERIC_ENTITY_NOISE or compact in rules._ORG_GENERIC_EXACT:
+            continue
+        if masked_compacts and compact in masked_compacts:
+            continue
+
+        prio = _ALERT_TYPE_PRIO.get(t, 0)
+        prev = best_by_compact.get(compact)
+        if prev is None:
+            best_by_compact[compact] = (order, t, val)
+            order += 1
+        else:
+            prev_ord, prev_t, prev_v = prev
+            if prio > _ALERT_TYPE_PRIO.get(prev_t, 0):
+                best_by_compact[compact] = (prev_ord, t, prev_v if len(prev_v) >= len(val) else val)
+
+    if not best_by_compact:
+        return []
+
+    # Step 2: 包含子串合并去重（同一文件同时出现完整体与截断前/尾缀时，仅保留最完整条目）
+    ranked = sorted(
+        best_by_compact.items(),
+        key=lambda kv: (-len(kv[0]), -_ALERT_TYPE_PRIO.get(kv[1][1], 0), kv[1][0]),
+    )
+    kept: List[Tuple[int, str, str, str]] = []
+    for compact, (orig_ord, t, val) in ranked:
+        shadowed = False
+        for _, kt, _, kcompact in kept:
+            if compact != kcompact and compact in kcompact:
+                if t == kt or (t in _ALERT_SUBSTR_COMPAT and kt in _ALERT_SUBSTR_COMPAT):
+                    shadowed = True
+                    break
+        if not shadowed:
+            kept.append((orig_ord, t, val, compact))
+
+    kept.sort(key=lambda x: x[0])
+    return [(t, val) for _, t, val, _ in kept]
+
+
 class Masker:
     def __init__(
         self,
@@ -1115,4 +1184,18 @@ class Masker:
 
         for pair in self._collect_doc_review_hits(text, max_chars=max_chars):
             _append(pair)
-        return hits
+        if not hits:
+            return []
+        return consolidate_ner_alerts(hits, masked_compacts=self._masked_compact_set())
+
+    def _masked_compact_set(self) -> set[str]:
+        out: set[str] = set()
+        for entry in getattr(self.vault, "entries", ()):
+            val = str(entry.get("value") or "").strip()
+            if val:
+                out.add(_compact_cjk_spaces(val)[0])
+        for term in self._doc_terms:
+            val = str(term or "").strip()
+            if val:
+                out.add(_compact_cjk_spaces(val)[0])
+        return out

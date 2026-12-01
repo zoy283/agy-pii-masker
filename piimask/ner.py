@@ -90,6 +90,13 @@ _GENERIC_ENTITY_NOISE = frozenset({
     "主管税务机关", "税务师事务所", "会计事务所", "造价事务所", "审计事务所", "事务所",
     "贵公司", "本公司", "该公司", "总公司", "分子公司", "各区域公司",
     "我们接受委托", "成本管理部", "邮政", "贸易", "商业中心",
+    "分局", "派出所", "发改部门", "税务部门", "财政部门", "住建部门", "规划部门",
+    "国土部门", "自然资源部门", "监管部门", "主管部门", "职能部门", "有关部门", "相关部门",
+    "行政部门", "审核部门", "审计部门", "财务部门", "法务部门", "工程部门", "成本部门",
+    "营销部门", "销售部门", "项目部", "工程部", "财务部", "法务部", "成本部", "采购部",
+    "开发部", "营销部", "综合部", "办公室", "管委会", "居委会", "村委会", "指挥部",
+    "领导小组", "评审组", "审核组", "工作专班", "中心", "总部", "分部", "部门",
+    "机构", "机关", "街道办", "办事处", "世家",
     "国务院", "财政部", "国家税务总局", "税务总局", "司法部", "商务部",
     "住建部", "住房和城乡建设部", "自然资源部", "人力资源和社会保障部",
     "中国人民银行", "证监会", "中国证监会", "国家发展和改革委员会", "国家发改委",
@@ -340,8 +347,15 @@ def _clean_entity_span(text: str, s: int, e: int, ent_type: str) -> Optional[Tup
         if prefix_cjk < 2:
             return None
 
-    # 纯 ASCII / 符号碎片过滤
+    # 剔除单字插空被 NER 切碎的中文残片（如“锦 城 商”“业 中 心”）
+    if re.search(r"[\u4e00-\u9fff][ \t\u3000\u00a0]+[\u4e00-\u9fff]", val):
+        if sum(1 for tok in val.split() if len(tok) == 1 and "\u4e00" <= tok <= "\u9fff") >= 2:
+            return None
+
+    # 纯 ASCII / 符号碎片过滤（含词中截断及首词小写截断英文残片）
     if val.isascii():
+        if (s > 0 and text[s - 1].isalpha()) or (e < n and text[e].isalpha()):
+            return None
         low = val.lower()
         if low in _ASCII_TECH_NOISE:
             return None
@@ -349,6 +363,14 @@ def _clean_entity_span(text: str, s: int, e: int, ent_type: str) -> Optional[Tup
             return None
         # 纯小写无空格英文词大概率为系统字段/变量名，而非专名机构或姓名
         if val.islower() and " " not in val and "." not in val:
+            return None
+        ascii_words = val.split()
+        if (
+            len(ascii_words) >= 2
+            and ascii_words[0][0].islower()
+            and ascii_words[1][0].isupper()
+            and ascii_words[0] not in {"of", "the", "and", "for", "de", "van", "von", "la", "le", "el", "al", "bin", "di"}
+        ):
             return None
 
     if val in _GENERIC_ENTITY_NOISE:

@@ -20,7 +20,7 @@ import zipfile
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from .engine import Masker
+from .engine import Masker, consolidate_ner_alerts
 from .office_bridge import LEGACY_OFFICE_MAP, convert_legacy_office, target_modern_ext
 from .rules import is_token, looks_like_name
 
@@ -192,6 +192,14 @@ def _audit(text: str, masker: Masker, res: FileResult) -> None:
         masker.whitelisted_hits = []
 
 
+def _finalize_ner_alerts(res: FileResult, masker: Masker) -> None:
+    if res.ner_alerts:
+        res.ner_alerts = consolidate_ner_alerts(
+            res.ner_alerts,
+            masked_compacts=masker._masked_compact_set(),
+        )
+
+
 _EMBEDDED_IMAGE_EXTS = (
     ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".emf", ".wmf",
 )
@@ -269,6 +277,7 @@ def process_text(src: str, dst: str, masker: Masker, action: str, res: FileResul
         try:
             out = masker.mask_text(text, res.stats).text
             _audit(out, masker, res)
+            _finalize_ner_alerts(res, masker)
         finally:
             masker.clear_document_terms()
     else:
@@ -322,6 +331,7 @@ def process_csv(src: str, dst: str, masker: Masker, action: str, res: FileResult
             try:
                 out = masker.mask_text(text, res.stats).text
                 _audit(out, masker, res)
+                _finalize_ner_alerts(res, masker)
             finally:
                 masker.clear_document_terms()
         else:
@@ -330,6 +340,7 @@ def process_csv(src: str, dst: str, masker: Masker, action: str, res: FileResult
         res.notes.append("未识别到表头，按纯文本处理")
         return
 
+    lineterm = "\r\n" if "\r\n" in text else "\n"
     if action == "mask":
         masker.preseed_document_terms(text)
         try:
@@ -344,23 +355,21 @@ def process_csv(src: str, dst: str, masker: Masker, action: str, res: FileResult
                         masked = masker.mask_text(cell, res.stats).text
                         if masked != cell:
                             row[c] = masked
+            buf = io.StringIO(newline="")
+            csv.writer(buf, dialect=dialect, lineterminator=lineterm).writerows(rows)
+            out = buf.getvalue()
+            _audit(out, masker, res)
+            _finalize_ner_alerts(res, masker)
         finally:
-            pass
+            masker.clear_document_terms()
     else:
         for row in rows:
             for c, cell in enumerate(row):
                 if cell and masker.has_tokens(cell):
                     row[c] = masker.restore_text(cell)
-
-    lineterm = "\r\n" if "\r\n" in text else "\n"
-    buf = io.StringIO(newline="")
-    csv.writer(buf, dialect=dialect, lineterminator=lineterm).writerows(rows)
-    out = buf.getvalue()
-    if action == "mask":
-        try:
-            _audit(out, masker, res)
-        finally:
-            masker.clear_document_terms()
+        buf = io.StringIO(newline="")
+        csv.writer(buf, dialect=dialect, lineterminator=lineterm).writerows(rows)
+        out = buf.getvalue()
     write_text(dst, out, enc)
 
 
@@ -721,6 +730,8 @@ def process_docx(src: str, dst: str, masker: Masker, action: str, res: FileResul
                     setattr(cp, attr, restored)
 
         _handle_docx_extra(doc, masker, action, res)
+        if action == "mask":
+            _finalize_ner_alerts(res, masker)
     finally:
         if action == "mask":
             masker.clear_document_terms()
@@ -1101,6 +1112,8 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
                 res_after = (len(res.residual), res.suspect, len(res.ner_alerts), len(masker.whitelisted_hits))
                 if new == as_text and res_after == res_before and len(as_text) <= 40:
                     clean_short_cache.add(as_text)
+            if action == "mask":
+                _finalize_ner_alerts(res, masker)
         finally:
             masker.clear_ner_batch_cache()
             masker.clear_document_terms()
@@ -1260,6 +1273,8 @@ def process_pptx(src: str, dst: str, masker: Masker, action: str, res: FileResul
                 restored = masker.restore_text(sval)
                 if restored != sval:
                     setattr(cp, attr, restored)
+        if action == "mask":
+            _finalize_ner_alerts(res, masker)
     finally:
         if action == "mask":
             masker.clear_document_terms()
@@ -1324,6 +1339,7 @@ def process_pdf(src: str, dst: str, masker: Masker, action: str, res: FileResult
         try:
             out = masker.mask_text(text, res.stats).text
             _audit(out, masker, res)
+            _finalize_ner_alerts(res, masker)
         finally:
             masker.clear_document_terms()
     else:
