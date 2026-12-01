@@ -690,6 +690,128 @@ class TestAdversarialRegression(unittest.TestCase):
                     process(str(tier2_doc), str(tier2_out), mt, "mask", t_res)
                 self.assertEqual(t_res.ner_alerts, [("ORG", "疑似测绘机构")])
 
+    def test_09_samples_audit_rules_and_scanned_pdf(self):
+        from pypdf import PdfWriter
+        from piimask.handlers import extract_pdf_text
+
+        v = Vault()
+        m = Masker(v, use_ner=True, audit_ner=True, whitelist=set(), blacklist=set())
+
+        # 1) Decimal numbers must never be masked as PHONE
+        res_dec = m.mask_text("本次审核确认可售面积1468325.8992平方米，金额1468325.89元。").text
+        self.assertIn("1468325.8992", res_dec)
+        self.assertNotIn("PHONE_", res_dec)
+
+        # 2) Pronouns/generic tax/agency words skipped; branch extension & lead-word trim; zero pass-2 leaks
+        org_text = (
+            "我们接受委托对贵公司开展审核，核定贵公司税款，"
+            "按规定向主管税务机关及税务师事务所报送。"
+            "施工单位某省建设集团有限公司于2021年移交某省服务集团股份有限公司临江分公司管理。"
+        )
+        masked_org = m.mask_text(org_text).text
+        for kept in ("贵公司", "核定贵公司", "主管税务机关", "税务师事务所", "施工单位"):
+            self.assertIn(kept, masked_org)
+        self.assertNotIn("某省建设集团有限公司", masked_org)
+        self.assertNotIn("临江分公司", masked_org)
+        self.assertEqual(Masker(v, use_ner=False).detect(masked_org), [])
+
+        # 3) Building permit numeric/char IDs -> LICENSE (not IDCARD), "号为" & "建设位置为" preserved
+        doc_text = (
+            "项目取得编号为330600202009150201建筑工程施工许可证，"
+            "以及编号为临售许字（2021）第ZJ00003号商品房预售许可证，"
+            "建设位置为临江市工业园二路68号。"
+        )
+        masked_doc = m.mask_text(doc_text).text
+        self.assertNotIn("IDCARD_", masked_doc)
+        self.assertIn("LICENSE_", masked_doc)
+        self.assertIn("编号为[[LICENSE_", masked_doc)
+        self.assertIn("建设位置为[[ADDRESS_", masked_doc)
+        self.assertNotIn("330600202009150201", masked_doc)
+        self.assertNotIn("临售许字（2021）第ZJ00003号", masked_doc)
+        self.assertNotIn("临江市工业园二路68号", masked_doc)
+
+        # 4) Spaced name label & middot name vs place name
+        name_text = "拟 稿 人 张三\n中国·绍兴峰会代表团，成员 合力木妮萨·阿卜力克木 出席。"
+        masked_name = m.mask_text(name_text).text
+        self.assertIn("中国·绍兴", masked_name)
+        self.assertNotIn("张三", masked_name)
+        self.assertNotIn("合力木妮萨·阿卜力克木", masked_name)
+
+        # 5) Blank multi-page scanned PDF emits OCR warning
+        with tempfile.TemporaryDirectory() as td:
+            pdf_path = Path(td) / "scanned_blank.pdf"
+            w = PdfWriter()
+            for _ in range(3):
+                w.add_blank_page(width=595, height=842)
+            with open(pdf_path, "wb") as fh:
+                w.write(fh)
+            txt, notes = extract_pdf_text(str(pdf_path))
+            self.assertEqual(txt, "")
+            self.assertEqual(notes, ["PDF 无文字层（可能是扫描件），需先 OCR 才能脱敏"])
+
+    def test_10_xlsx_large_workbook_perf_and_label_plan(self):
+        from openpyxl import Workbook, load_workbook
+
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "large_audit.xlsx"
+            masked = Path(td) / "large_audit_masked.xlsx"
+            restored = Path(td) / "large_audit_restored.xlsx"
+
+            wb = Workbook()
+            ws1 = wb.active
+            ws1.title = "T10000"
+            ws1.append(["纳税人名称", "临江宏远置业有限公司"])
+            ws1.append(["项目名称", "临江商业中心二期"])
+            ws1.append(["土地使用权证发证日期", "2018-11-13"])
+            ws1.append(["建设规模", 38375.68])
+
+            ws2 = wb.create_sheet("T20000")
+            ws2.append(["纳税人名称", "临江宏远置业有限公司", "税务机关审核数据", "分配方法"])
+            ws2.append(["金额单位:人民币元(列至角分)", "=SUM(D3:D4)", "普通住宅", 1468325.8992])
+            ws2.append(["商业用房", "已售", "普通住宅", 100.25])
+            ws2.append(["商业用房", "已售", "普通住宅", 200.50])
+
+            ws3 = wb.create_sheet("T23100")
+            ws3.append(["*项目名称", "*是否已办理项目报告", "建筑面积"])
+            ws3.append(["临江商业中心二期", "是", 1468325.8992])
+
+            ws4 = wb.create_sheet("Details")
+            ws4.append(["序号", "业态", "销售状态", "合同金额"])
+            for idx in range(1, 5201):
+                ws4.append([idx, "商业用房", "已售", 1468325.8992 if idx % 2 else 98765.43])
+
+            wb.save(src)
+            wb.close()
+
+            v = Vault()
+            m = Masker(v, use_ner=True, audit_ner=True, whitelist=set(), blacklist=set(), use_vault_terms=True)
+            res_mask = FileResult(src=str(src), dst=str(masked), fmt="xlsx", action="mask")
+            t0 = time.perf_counter()
+            process(str(src), str(masked), m, "mask", res_mask)
+            elapsed = time.perf_counter() - t0
+            self.assertLessEqual(elapsed, 10.0)
+
+            masked_txt = extract_all_text(str(masked))
+            for leaked in ("临江宏远置业有限公司", "临江商业中心二期"):
+                self.assertNotIn(leaked, masked_txt)
+            for preserved in ("2018-11-13", "38375.68", "金额单位", "普通住宅", "分配方法", "*是否已办理项目报告", "1468325.8992"):
+                self.assertIn(preserved, masked_txt)
+
+            res_rest = FileResult(src=str(masked), dst=str(restored), fmt="xlsx", action="restore")
+            process(str(masked), str(restored), m, "restore", res_rest)
+
+            wb_orig = load_workbook(src, read_only=True, data_only=False)
+            wb_rest = load_workbook(restored, read_only=True, data_only=False)
+            try:
+                self.assertEqual(wb_orig.sheetnames, wb_rest.sheetnames)
+                for sname in wb_orig.sheetnames:
+                    rows_orig = list(wb_orig[sname].iter_rows(values_only=True))
+                    rows_rest = list(wb_rest[sname].iter_rows(values_only=True))
+                    self.assertEqual(rows_orig, rows_rest, msg=f"Restore mismatch in sheet {sname}")
+            finally:
+                wb_orig.close()
+                wb_rest.close()
+
 
 if __name__ == "__main__":
     unittest.main()
