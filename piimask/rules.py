@@ -863,6 +863,7 @@ def _merge_overlapping(spans: List[Span], text: str = "") -> List[Span]:
 
 def find_orgs(text: str) -> List[Span]:
     out: List[Span] = []
+    n = len(text)
     # 1) 后缀扫描：命中后缀后向前回溯机构名主体（纯字符判断 + 括号平衡校验 + jieba 词边界清洗前缀动词）
     for m in _ORG_SUFFIX_RE.finditer(text):
         s, e = m.span()
@@ -897,6 +898,8 @@ def find_orgs(text: str) -> List[Span]:
         start = s - len(pre)
         suffix = m.group(0)
         full = text[start:e]
+        if e < n and text[e] == "法":
+            continue
         if _is_generic_org(pre, suffix, full):
             continue
         # 弱后缀容易误伤普通词，要求名称主体至少 3 个字，或前面有明确标签
