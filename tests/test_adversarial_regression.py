@@ -12,16 +12,19 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
 from typing import Dict, List
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from piimask.engine import Masker
+from piimask.handlers import FileResult, extract_all_text, process
 from piimask.ner import NERDetector, is_ner_available
 from piimask.vault import Vault
 
@@ -516,6 +519,176 @@ class TestAdversarialRegression(unittest.TestCase):
         elapsed = time.perf_counter() - t0
         self.assertGreater(len(spans), 50)
         self.assertLessEqual(elapsed, 6.0, f"5000 字推理耗时过长: {elapsed:.2f}s")
+
+    def test_07_audit_report_rules_and_statutes(self) -> None:
+        use_ner = is_ner_available()
+
+        def mask_hybrid(text: str) -> str:
+            return Masker(Vault(), use_ner=use_ner, audit_ner=True, whitelist=set(), blacklist=set()).mask_text(text).text
+
+        # E04: 商住小区/工业园区无前置省市区或门牌时不误脱为 ADDRESS
+        s_addr_fp = "该开发项目类型属商住小区，邻近工业园区。另有住宅小区配套改造。"
+        out_addr_fp = mask_hybrid(s_addr_fp)
+        self.assertIn("商住小区", out_addr_fp)
+        self.assertIn("工业园区", out_addr_fp)
+        self.assertIn("住宅小区", out_addr_fp)
+        self.assertNotIn("[[ADDRESS_", out_addr_fp)
+
+        # E05 & 规则日期前缀: 住建局整体脱敏，住房和城乡不拆为 PLACE，日期叙述前缀不被吞入
+        s_zjj = "项目于2019年9月30日向临江市住房和城乡建设局办理竣工备案手续。"
+        out_zjj = mask_hybrid(s_zjj)
+        self.assertIn("项目于2019年9月30日向[[ORG_", out_zjj)
+        self.assertNotIn("临江市住房和城乡建设局", out_zjj)
+        self.assertNotIn("住房和城乡", out_zjj)
+
+        # E06: 国家级公开部委与公开法规文号默认保留，地方机关与个案文号严格脱敏
+        s_statute = (
+            "依据《国家税务总局关于印发<土地增值税清算管理规程>的通知》（国税发〔2009〕91号）、"
+            "国税发【2006】187号及财政部规定，市政府要求按临地税政【2006】76号、"
+            "国家税务总局临江市海城区税务局与临江市地方税务局通知执行。"
+        )
+        out_statute = mask_hybrid(s_statute)
+        self.assertIn("国家税务总局", out_statute)
+        self.assertIn("国税发〔2009〕91号", out_statute)
+        self.assertIn("国税发【2006】187号", out_statute)
+        self.assertIn("财政部", out_statute)
+        self.assertIn("市政府", out_statute)
+        self.assertNotIn("临地税政【2006】76号", out_statute)
+        self.assertNotIn("国家税务总局临江市海城区税务局", out_statute)
+        self.assertNotIn("临江市地方税务局", out_statute)
+        self.assertIn("[[DOCNO_", out_statute)
+        self.assertIn("[[TAXORG_", out_statute)
+
+        # E08 & E09: 机构回溯不吞噬“设计方案是由”“开票方”等叙述/角色前缀
+        s_prefix = "该开发项目的设计方案是由东海建筑设计有限公司提供。开票方临江市通达渣土运输公司开具发票。"
+        out_prefix = mask_hybrid(s_prefix)
+        self.assertIn("设计方案是由[[ORG_", out_prefix)
+        self.assertIn("开票方[[ORG_", out_prefix)
+        self.assertNotIn("东海建筑设计有限公司", out_prefix)
+        self.assertNotIn("临江市通达渣土运输公司", out_prefix)
+
+        # E10, E11, E12: 管理处与测绘院完整脱敏，不残缺
+        s_units = (
+            "1）43#临江市市容环境卫生管理处 生活垃圾处置费；"
+            "2）23#江南有色测绘院 地下室测绘；"
+            "3）24#江南煤炭测绘院 土方测绘；"
+            "4）207#临江市园林管理处 绿化补偿费。"
+        )
+        out_units = mask_hybrid(s_units)
+        for u in ("临江市市容环境卫生管理处", "江南有色测绘院", "江南煤炭测绘院", "临江市园林管理处"):
+            self.assertNotIn(u, out_units)
+        self.assertEqual(out_units.count("[[ORG_"), 4, out_units)
+
+        # E13: 无前置标签的规划/施工许可证编号
+        s_lic = "该项目按《建设工程规划许可证》（建字第330600201710001号）确认清算单位。"
+        out_lic = mask_hybrid(s_lic)
+        self.assertIn("[[LICENSE_", out_lic)
+        self.assertNotIn("建字第330600201710001号", out_lic)
+
+    def test_08_docx_kv_form_nested_table_and_tier2_alerts(self) -> None:
+        from docx import Document
+
+        use_ner = is_ner_available()
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src = base / "audit_synthetic.docx"
+            dst1 = base / "masked1.docx"
+            dst2 = base / "masked2.docx"
+            restored = base / "restored.docx"
+
+            doc = Document()
+            doc.add_paragraph("土地增值税项目清算审核报告")
+
+            t0 = doc.add_table(rows=6, cols=5)
+            rows_data = [
+                ("基本情况", "纳税人名称", "临江星辰置业有限公司", "纳税人识别号", USCC_VALID),
+                ("基本情况", "纳税人地址", "浙江省杭州市西湖区文三路10号", "联系电话", ""),
+                ("基本情况", "清算项目名称", "星辰华府项目", "清算项目地址", "杭州市西湖区文三路10号。"),
+                ("基本情况", "法定代表人（负责人）姓名", "陈志远", "联系电话", ""),
+                ("基本情况", "财务负责人姓名", "林秀英", "联系电话", ""),
+                ("", "清算小组组长", "赵建国", "清算小组成员", "孙丽丽"),
+            ]
+            for ri, row_vals in enumerate(rows_data):
+                for ci, val in enumerate(row_vals):
+                    t0.rows[ri].cells[ci].text = val
+            # 第1、3、4行联系电话嵌套小表
+            for ri, phone in ((1, "13800138000"), (3, "13900139000"), (4, "13800138000")):
+                nt = t0.rows[ri].cells[4].add_table(rows=1, cols=1)
+                nt.rows[0].cells[0].text = "\n" + phone
+
+            t1 = doc.add_table(rows=1, cols=2)
+            t1.rows[0].cells[0].text = "清算审核情况"
+            c1 = t1.rows[0].cells[1]
+            c1.paragraphs[0].text = "临江星辰置业有限公司开发的“星辰华府”项目已达清算条件。"
+            c1.add_paragraph("2017年4月在临江市备案，项目名称：星辰华府。")
+            # 嵌套财务数值小表（验证 有产权车位 | 6230.34 等不会被误脱为 PROPERTY）
+            nt_fin = c1.add_table(rows=4, cols=3)
+            fin_rows = [
+                ("房产类型", "平均价", "含税金额"),
+                ("有产权车位", "6230.34", "528847.41"),
+                ("无产权车位", "73422.03", "123456.78"),
+                ("土地证费", "344.44", "205.56"),
+            ]
+            for ri, rvals in enumerate(fin_rows):
+                for ci, val in enumerate(rvals):
+                    nt_fin.rows[ri].cells[ci].text = val
+            doc.save(str(src))
+
+            vault1 = Vault()
+            m1 = Masker(vault1, use_ner=use_ner, audit_ner=True, whitelist=set(), blacklist=set(), use_vault_terms=False)
+            res1 = FileResult(src=str(src), dst=str(dst1), fmt="docx", action="mask", size=src.stat().st_size)
+            process(str(src), str(dst1), m1, "mask", res1)
+
+            masked_all = extract_all_text(str(dst1))
+            # E03 & E14: 表0全部KV值与前后文项目名统一脱敏且不分裂
+            for secret in ("临江星辰置业有限公司", "星辰华府", "陈志远", "林秀英", "赵建国", "孙丽丽", "13800138000", "13900139000"):
+                self.assertNotIn(secret, masked_all)
+            proj_entries = [e for e in vault1.entries if "星辰华府" in e["value"]]
+            self.assertEqual(len(proj_entries), 1, vault1.entries)
+            self.assertEqual(proj_entries[0]["type"], "PROJECT")
+            self.assertGreaterEqual(proj_entries[0]["count"], 3)
+            # 嵌套财务数值表不被误判为 PROPERTY
+            for amt in ("有产权车位", "6230.34", "73422.03", "344.44"):
+                self.assertIn(amt, masked_all)
+            self.assertEqual(res1.stats.get("PROPERTY", 0), 0)
+
+            # E01: 二次脱敏完全幂等（表0字段名 0 受损）
+            vault2 = Vault()
+            m2 = Masker(vault2, use_ner=use_ner, audit_ner=True, whitelist=set(), blacklist=set(), use_vault_terms=False)
+            res2 = FileResult(src=str(dst1), dst=str(dst2), fmt="docx", action="mask", size=dst1.stat().st_size)
+            process(str(dst1), str(dst2), m2, "mask", res2)
+            self.assertEqual(res2.total, 0, f"Word 二次脱敏应为0命中，实际命中: {vault2.entries}")
+            masked2_all = extract_all_text(str(dst2))
+            for label in ("纳税人地址", "联系电话", "清算项目名称", "法定代表人（负责人）姓名", "清算小组组长"):
+                self.assertIn(label, masked2_all)
+
+            # E01/nested: 100% 文本还原（含嵌套小表中的手机号）
+            res_r = FileResult(src=str(dst1), dst=str(restored), fmt="docx", action="restore", size=dst1.stat().st_size)
+            process(str(dst1), str(restored), m1, "restore", res_r)
+            self.assertEqual(extract_all_text(str(restored)), extract_all_text(str(src)))
+
+            # E02: 无自动命中段落的 Tier-2 中置信实体不静默丢失，且跨段去重
+            if use_ner:
+                det = NERDetector.get_instance()
+                self.assertIsNotNone(det)
+                tier2_doc = base / "tier2.docx"
+                tier2_out = base / "tier2_out.docx"
+                tdoc = Document()
+                tdoc.add_paragraph("第一段涉及疑似测绘机构无其他自动命中。")
+                tdoc.add_paragraph("第二段涉及疑似测绘机构且包含电话13800138000。")
+                tdoc.save(str(tier2_doc))
+
+                def fake_scored(text: str, min_conf: float = 0.50, **_kw):
+                    idx = text.find("疑似测绘机构")
+                    if idx != -1:
+                        return [(idx, idx + 6, "ORG", 0.65)]
+                    return []
+
+                with patch.object(det, "find_scored_spans", side_effect=fake_scored):
+                    mt = Masker(Vault(), use_ner=True, audit_ner=True, whitelist=set(), blacklist=set())
+                    t_res = FileResult(src=str(tier2_doc), dst=str(tier2_out), fmt="docx", action="mask")
+                    process(str(tier2_doc), str(tier2_out), mt, "mask", t_res)
+                self.assertEqual(t_res.ner_alerts, [("ORG", "疑似测绘机构")])
 
 
 if __name__ == "__main__":
