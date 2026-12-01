@@ -166,35 +166,44 @@ def _calibrate_rule_and_ner_spans(
     2) 校准 B：当高置信 NER ORG 以单字行政区划后缀开头（如“市园林管理处”）且紧邻其左
        恰好被 PLACE 匹配了前序地名（如“嵊州市”），向左合并为完整机构名，避免残留“嵊州”。
     """
+    if not ner_high_spans:
+        return list(rule_spans)
+
+    ner_org_by_end: Dict[int, List[int]] = {}
+    place_by_end: Dict[int, List[int]] = {}
+    for ns, ne, nt, sc in ner_high_spans:
+        if nt == "ORG" and sc >= 0.90:
+            ner_org_by_end.setdefault(ne, []).append(ns)
+        elif nt == "PLACE":
+            place_by_end.setdefault(ne, []).append(ns)
+
     calibrated_rules: List[Span] = []
     for rs, re_, rt in rule_spans:
         new_rs = rs
         if rt == "ORG":
-            for ns, ne, nt, sc in ner_high_spans:
-                if nt == "ORG" and sc >= 0.90 and new_rs < ns and ne == re_:
-                    extra = text[new_rs:ns]
-                    if not extra or len(extra) > 16:
-                        continue
-                    if any(ch in _ADMIN_CHARS_CALIB for ch in extra) or places.find_places(extra):
-                        continue
-                    if any(tag == "ns" for _, tag, _, _ in pos_tokenize(extra)):
-                        continue
-                    new_rs = ns
+            ns_list = ner_org_by_end.get(re_)
+            if ns_list:
+                for ns in ns_list:
+                    if new_rs < ns:
+                        extra = text[new_rs:ns]
+                        if not extra or len(extra) > 16:
+                            continue
+                        if any(ch in _ADMIN_CHARS_CALIB for ch in extra) or places.find_places(extra):
+                            continue
+                        if any(tag == "ns" for _, tag, _, _ in pos_tokenize(extra)):
+                            continue
+                        new_rs = ns
         calibrated_rules.append((new_rs, re_, rt))
-
-    # 收集可用 PLACE 区间用于校准 B
-    place_spans: List[Tuple[int, int]] = [(s, e) for s, e, t in calibrated_rules if t == "PLACE"]
-    for ns, ne, nt, _ in ner_high_spans:
-        if nt == "PLACE":
-            place_spans.append((ns, ne))
+        if rt == "PLACE":
+            place_by_end.setdefault(re_, []).append(new_rs)
 
     calibrated_ner: List[Span] = []
     for ns, ne, nt, _ in ner_high_spans:
         new_ns = ns
         if nt == "ORG" and 0 < ns < len(text) and text[ns] in "省市区县镇乡":
             best_ps = ns
-            for ps, pe in place_spans:
-                if ps < ns and (pe == ns or pe == ns + 1):
+            for target_end in (ns, ns + 1):
+                for ps in place_by_end.get(target_end, ()):
                     if ps < best_ps:
                         best_ps = ps
             new_ns = best_ps
