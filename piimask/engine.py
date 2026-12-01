@@ -167,6 +167,207 @@ def _find_literal_bucket(
     return _scan_literal_index(text, index, term_to_type, require_word_boundary=require_word_boundary)
 
 
+_CJK_SPACE_GAP_RE = re.compile(rf"[{rules.CJK}][ \t\u3000\u00a0]+[{rules.CJK}]")
+_CJK_SINGLE_CHAR_RE = re.compile(rf"^[{rules.CJK}]$")
+_HSPACE_RE = re.compile(r"[ \t\u3000\u00a0]+")
+
+
+def _compact_cjk_spaces(text: str) -> Tuple[str, List[int]]:
+    """压缩中文字符之间的水平空白，返回 (紧凑文本, 紧凑索引->原文索引映射)。"""
+    out_chars: List[str] = []
+    orig_idx: List[int] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch in " \t\u3000\u00a0" and out_chars and _CJK_SINGLE_CHAR_RE.match(out_chars[-1]):
+            j = i
+            while j < n and text[j] in " \t\u3000\u00a0":
+                j += 1
+            if j < n and _CJK_SINGLE_CHAR_RE.match(text[j]):
+                i = j
+                continue
+        out_chars.append(ch)
+        orig_idx.append(i)
+        i += 1
+    return "".join(out_chars), orig_idx
+
+
+def _is_cjk_spaced_line(line: str) -> bool:
+    """判定是否为单字插空排版行（如封面/表头标题），避免误压正常空格分隔列表。"""
+    s = line.strip()
+    if not (5 <= len(s) <= 80) or "[[" in s or "]]" in s:
+        return False
+    if not _CJK_SPACE_GAP_RE.search(s):
+        return False
+    toks = [tok for tok in _HSPACE_RE.split(s) if tok]
+    if len(toks) < 4:
+        return False
+    single_cjk = sum(1 for tok in toks if len(tok) == 1 and _CJK_SINGLE_CHAR_RE.match(tok))
+    return single_cjk >= 4 and (single_cjk / len(toks)) >= 0.7
+
+
+_REGION_PROVINCES = frozenset({
+    "北京", "上海", "天津", "重庆", "浙江", "江苏", "广东", "四川", "湖北", "湖南",
+    "河南", "河北", "山东", "山西", "陕西", "福建", "安徽", "江西", "辽宁", "吉林",
+    "黑龙江", "云南", "贵州", "广西", "海南", "甘肃", "青海", "宁夏", "新疆", "西藏",
+    "内蒙古", "香港", "澳门", "台湾",
+})
+_REGION_ADMIN_RE = re.compile(rf"^(?:中国|[{rules.CJK}]{{2,4}}(?:省|市|自治区|特别行政区|区|县))")
+
+_GENERIC_DERIVED_NOISE = frozenset({
+    "商业中心", "购物中心", "国际中心", "商务中心", "工业园区", "科技园区", "产业园区",
+    "住宅小区", "商品住宅", "商业用房", "办公用房", "房地产开发", "地产开发",
+    "建设工程", "建筑工程", "安装工程", "装饰工程", "幕墙工程", "景观工程", "市政工程",
+    "工程建设", "物业管理", "企业管理", "项目管理", "投资管理", "资产管理",
+    "咨询服务", "技术服务", "装饰装修", "建筑装饰", "幕墙装饰", "实业投资",
+    "置业发展", "建设发展", "投资发展", "开发建设", "开发投资", "建设投资",
+    "开发公司", "建设公司", "置业公司", "物业公司", "建筑公司", "装饰公司",
+    "贸易公司", "科技公司", "实业公司", "咨询公司", "设计院", "研究院",
+    "税务师事务所", "会计师事务所", "律师事务所",
+})
+
+_GENERIC_BRAND_WORDS = frozenset({
+    "中国", "中华", "全国", "国际", "国家", "人民", "建设", "开发", "投资", "置业",
+    "地产", "房产", "实业", "科技", "信息", "网络", "工程", "建筑", "装饰", "幕墙",
+    "景观", "市政", "园林", "物业", "服务", "咨询", "管理", "贸易", "商贸", "商业",
+    "金融", "控股", "集团", "联合", "东方", "华东", "华南", "华北", "西部", "东部",
+    "中部", "北部", "南部", "城市", "城乡", "综合", "现代", "时代", "世纪", "发展",
+    "创新", "高新", "经济", "财政", "税务", "审计", "会计", "律师", "造价", "评估",
+    "测绘", "设计", "勘察", "监理", "施工", "采购", "安装", "住宅", "小区", "大厦",
+    "广场", "花园", "家园", "公馆", "公寓", "中心", "项目", "分公司", "子公司", "总公司",
+    "一期", "二期", "三期", "四期", "五期", "城市",
+})
+
+_PROJECT_GENERIC_VENUE_TAILS = (
+    "商业中心", "购物中心", "国际中心", "商务中心", "工业园区", "科技园区", "产业园区",
+    "住宅小区", "工业园", "产业园", "科技园", "广场", "花园", "家园", "大厦",
+    "公馆", "公寓", "小区", "世家", "中心",
+)
+_PROJECT_TAIL_STRIP_RE = re.compile(
+    r"(?:[一二三四五六七八九十\d]+期|[A-Za-z0-9]+标段|标段|施工合同|采购及安装工程|"
+    r"安装工程|幕墙工程|景观工程|装饰工程|建设工程|开发项目|建设项目|项目|工程|地块)$"
+)
+
+_ORG_BRANCH_STRIP_RE = re.compile(rf"[{rules.CJK}]{{1,6}}分公司$")
+_ORG_LEGAL_STRIP_RE = re.compile(
+    r"(?:(?:（[^（）]{1,12}）|\([^()]{1,12}\))?"
+    r"(?:集团股份有限|集团有限|股份有限|有限责任|有限)?公司|"
+    r"集团有限公司|集团股份有限公司|有限责任公司|股份有限公司|有限公司|集团|"
+    r"税务师事务所|会计师事务所|律师事务所|事务所)$"
+)
+_ORG_PAREN_CLEAN_RE = re.compile(r"(?:（[^（）]{1,12}）|\([^()]{1,12}\))")
+_ORG_INDUSTRY_TAILS = (
+    "房地产开发", "房产开发", "地产开发", "工程造价咨询", "造价咨询",
+    "建筑工程", "建设工程", "安装工程", "装饰工程", "幕墙装饰", "幕墙工程",
+    "景观工程", "市政工程", "工程管理", "项目管理", "物业管理", "企业管理",
+    "投资管理", "资产管理", "房地产", "置业", "建设", "建筑", "装饰", "幕墙",
+    "景观", "科技", "信息", "网络", "实业", "贸易", "商贸", "投资", "控股",
+    "发展", "物业", "服务", "咨询", "工程", "设计", "监理", "审计", "规划",
+    "测绘", "税务师", "会计师", "律师",
+)
+
+
+def _strip_region_prefix(s: str) -> str:
+    cur = s.strip()
+    for _ in range(2):
+        m = _REGION_ADMIN_RE.match(cur)
+        if m and len(cur) - m.end() >= 2:
+            cur = cur[m.end():].strip()
+            continue
+        matched_prov = False
+        for prov in _REGION_PROVINCES:
+            if cur.startswith(prov) and len(cur) - len(prov) >= 2:
+                cur = cur[len(prov):].strip()
+                matched_prov = True
+                break
+        if not matched_prov:
+            break
+    return cur
+
+
+def _is_valid_project_stem(stem: str) -> bool:
+    if len(stem) < 4 or stem in _GENERIC_DERIVED_NOISE or stem in rules._ORG_GENERIC_EXACT:
+        return False
+    if stem in _GENERIC_BRAND_WORDS:
+        return False
+    for vt in _PROJECT_GENERIC_VENUE_TAILS:
+        if stem.endswith(vt):
+            prefix = stem[: -len(vt)].strip()
+            if len(prefix) < 2 or prefix in _GENERIC_BRAND_WORDS or prefix in _REGION_PROVINCES:
+                return False
+            break
+    return True
+
+
+def _derive_entity_aliases(value: str, ent_type: str) -> Tuple[List[Tuple[str, str]], List[Tuple[str, str]]]:
+    """从高确信全称派生高/中置信简称：(自动脱敏派生词, 二次审查短简称)。"""
+    val = (value or "").strip()
+    if len(val) < 5:
+        return [], []
+    auto_terms: List[Tuple[str, str]] = []
+    review_terms: List[Tuple[str, str]] = []
+
+    if ent_type == "PROJECT":
+        stem = val
+        for _ in range(2):
+            nxt = _PROJECT_TAIL_STRIP_RE.sub("", stem).strip("（）() ")
+            if not nxt or nxt == stem:
+                break
+            stem = nxt
+        if _is_valid_project_stem(stem):
+            if stem != val:
+                auto_terms.append((stem, "PROJECT"))
+            stripped = _strip_region_prefix(stem)
+            if stripped != stem and stripped != val and _is_valid_project_stem(stripped):
+                auto_terms.append((stripped, "PROJECT"))
+        return auto_terms, review_terms
+
+    if ent_type == "ORG":
+        body = _ORG_BRANCH_STRIP_RE.sub("", val).strip()
+        m_legal = _ORG_LEGAL_STRIP_RE.search(body)
+        if not m_legal:
+            return [], []
+        body = body[: m_legal.start()].strip()
+        body = _ORG_PAREN_CLEAN_RE.sub("", body).strip()
+        core = _strip_region_prefix(body)
+        if not core:
+            return [], []
+
+        brand = core
+        for _ in range(2):
+            stripped_tail = False
+            for tail in _ORG_INDUSTRY_TAILS:
+                if brand.endswith(tail) and len(brand) - len(tail) >= 2:
+                    brand = brand[: -len(tail)].strip()
+                    stripped_tail = True
+                    break
+            if not stripped_tail:
+                break
+
+        if (
+            len(brand) < 2
+            or not all(_CJK_SINGLE_CHAR_RE.match(ch) for ch in brand)
+            or brand in _GENERIC_BRAND_WORDS
+            or brand in _REGION_PROVINCES
+            or brand in rules._ORG_GENERIC_EXACT
+        ):
+            return [], []
+
+        if (
+            len(core) >= 4
+            and core != val
+            and core not in _GENERIC_DERIVED_NOISE
+            and core not in rules._ORG_GENERIC_EXACT
+        ):
+            auto_terms.append((core, "ORG"))
+        if 2 <= len(brand) <= 3 and brand != core and brand != val:
+            review_terms.append((brand, "ORG"))
+        return auto_terms, review_terms
+
+    return [], []
+
+
 _VAULT_ALWAYS_TYPES = frozenset({
     "CUSTOM", "IDCARD", "USCC", "TAXNO", "BANKCARD", "PHONE", "TEL", "EMAIL",
     "PASSPORT", "PLATE", "PROPERTY", "LICENSE", "INVOICECODE", "INVOICENO",
@@ -273,10 +474,15 @@ class Masker:
             else set()
         )
         self.use_vault_terms: bool = bool(use_vault_terms)
+        self._in_document_scope: bool = False
         self._doc_terms: Dict[str, str] = {}
         self._doc_terms_ver: int = 0
         self._doc_terms_cached_ver: int = -1
         self._doc_terms_index: _LiteralIndex = {}
+        self._doc_review_terms: Dict[str, str] = {}
+        self._doc_review_ver: int = 0
+        self._doc_review_cached_ver: int = -1
+        self._doc_review_index: _LiteralIndex = {}
         self._vterm_cache_key: Optional[Tuple[int, bool]] = None
         self._vterm_map_cache: Dict[str, str] = {}
         self._vterm_index_cache: _LiteralIndex = {}
@@ -329,6 +535,16 @@ class Masker:
                 if len(val) < 4:
                     continue
             term_map.setdefault(val, ent_type)
+            if ent_type in ("ORG", "PROJECT") and len(val) >= 5:
+                auto_aliases, _ = _derive_entity_aliases(val, ent_type)
+                for a_val, a_type in auto_aliases:
+                    if (
+                        len(a_val) >= 4
+                        and a_val not in self.blacklist
+                        and a_val not in self.whitelist
+                        and not rules.is_token(a_val)
+                    ):
+                        term_map.setdefault(a_val, a_type)
         return term_map
 
     def _vault_exact_type_map(self) -> Dict[str, str]:
@@ -375,10 +591,22 @@ class Masker:
             self._doc_terms_cached_ver = self._doc_terms_ver
         return self._doc_terms_index
 
+    def _doc_review_index_cached(self) -> _LiteralIndex:
+        if not self._doc_review_terms:
+            return {}
+        if self._doc_review_cached_ver != self._doc_review_ver:
+            self._doc_review_index = _build_literal_index(self._doc_review_terms)
+            self._doc_review_cached_ver = self._doc_review_ver
+        return self._doc_review_index
+
     def clear_document_terms(self) -> None:
+        self._in_document_scope = False
         if self._doc_terms:
             self._doc_terms.clear()
             self._doc_terms_ver += 1
+        if self._doc_review_terms:
+            self._doc_review_terms.clear()
+            self._doc_review_ver += 1
 
     def register_document_term(self, value: str, ent_type: str) -> None:
         """登记当前文档内明确定义的高专指实体（仅服务于本文件内前后一致性）。"""
@@ -397,18 +625,42 @@ class Masker:
                     if self._doc_terms.get(core) != "PROJECT":
                         self._doc_terms[core] = "PROJECT"
                         self._doc_terms_ver += 1
-                return
-            if self._doc_terms.get(val) != "PROJECT":
+            elif self._doc_terms.get(val) != "PROJECT":
                 self._doc_terms[val] = "PROJECT"
                 self._doc_terms_ver += 1
-            return
-        if val not in self._doc_terms:
+        elif val not in self._doc_terms:
             self._doc_terms[val] = t
             self._doc_terms_ver += 1
+
+        # 分级派生联动：高确定性派生词自动脱敏，2~3 字专属字号推入二次审查
+        if t in ("ORG", "PROJECT") and len(val) >= 5:
+            auto_aliases, review_aliases = _derive_entity_aliases(val, t)
+            for a_val, a_type in auto_aliases:
+                if (
+                    len(a_val) >= 4
+                    and a_val not in self.blacklist
+                    and a_val not in self.whitelist
+                    and not rules.is_token(a_val)
+                    and a_val not in self._doc_terms
+                ):
+                    self._doc_terms[a_val] = a_type
+                    self._doc_terms_ver += 1
+            for r_val, r_type in review_aliases:
+                if (
+                    len(r_val) >= 2
+                    and r_val not in self.blacklist
+                    and r_val not in self.whitelist
+                    and not rules.is_token(r_val)
+                    and r_val not in self._doc_terms
+                    and r_val not in self._doc_review_terms
+                ):
+                    self._doc_review_terms[r_val] = r_type
+                    self._doc_review_ver += 1
 
     def preseed_document_terms(self, text: str) -> None:
         """对单个文档（<= 20 万字）做轻量级强定义实体预收集，解决“前文简称/后文定义”漏脱与类型分裂。"""
         self.clear_document_terms()
+        self._in_document_scope = True
         if not text or len(text) > 200_000:
             return
         for s, e, t in rules.find_projects(text):
@@ -450,6 +702,68 @@ class Masker:
 
         spans = _calibrate_rule_and_ner_spans(text, rule_spans, ner_high)
 
+        compact_pair: Optional[Tuple[str, List[int]]] = None
+        if text and _CJK_SPACE_GAP_RE.search(text):
+            c_txt, o_idx = _compact_cjk_spaces(text)
+            if len(c_txt) < len(text):
+                compact_pair = (c_txt, o_idx)
+
+        def _scan_spaced(idx: _LiteralIndex, tmap: Dict[str, str], *, require_wb: bool) -> List[Span]:
+            if compact_pair is None or not idx or not tmap:
+                return []
+            c_txt, o_idx = compact_pair
+            hits_out: List[Span] = []
+            for cs, ce, ct in _scan_literal_index(c_txt, idx, tmap, require_word_boundary=require_wb):
+                if ce - cs < 3 or cs < 0 or ce - 1 >= len(o_idx):
+                    continue
+                os_ = o_idx[cs]
+                oe_ = o_idx[ce - 1] + 1
+                if (oe_ - os_) <= (ce - cs):
+                    continue
+                orig_sub = text[os_:oe_]
+                if "[[" in orig_sub or "]]" in orig_sub:
+                    continue
+                hits_out.append((os_, oe_, ct))
+            return hits_out
+
+        # 策略 2B：独立单字插空排版行（如封面/表头标题）紧凑化检测并精确回映原坐标
+        if compact_pair is not None:
+            det_spaced = None
+            if self.use_ner:
+                try:
+                    from .ner import NERDetector
+
+                    det_spaced = NERDetector.get_instance()
+                except Exception:
+                    det_spaced = None
+            line_start = 0
+            for raw_line in text.splitlines(keepends=True):
+                if _is_cjk_spaced_line(raw_line):
+                    c_line, c_idx = _compact_cjk_spaces(raw_line)
+                    line_rules = rules.find_all(c_line, self.extra_rules, use_ner=False)
+                    line_ner_high: List[Tuple[int, int, str, float]] = []
+                    if det_spaced is not None:
+                        try:
+                            for ns, ne, nt, nsc in det_spaced.find_scored_spans(
+                                c_line, min_conf=self.ner_auto_threshold
+                            ):
+                                if nsc >= self.ner_auto_threshold:
+                                    line_ner_high.append((ns, ne, nt, nsc))
+                        except Exception:
+                            pass
+                    for cs, ce, ct in _calibrate_rule_and_ner_spans(c_line, line_rules, line_ner_high):
+                        if ce - cs < 2 or not c_idx or cs < 0 or ce - 1 >= len(c_idx):
+                            continue
+                        os_ = line_start + c_idx[cs]
+                        oe_ = line_start + c_idx[ce - 1] + 1
+                        orig_sub = text[os_:oe_]
+                        if "[[" in orig_sub or "]]" in orig_sub:
+                            continue
+                        spans.append((os_, oe_, ct))
+                        if self._in_document_scope and ct in ("ORG", "PROJECT", "TAXORG") and ce - cs >= 4:
+                            self.register_document_term(c_line[cs:ce], ct)
+                line_start += len(raw_line)
+
         # 文档级强定义实体回灌 + 同段内 PROJECT 实体就地对齐
         extra_proj_terms: Dict[str, str] = {}
         for s, e, t in rule_spans:
@@ -475,6 +789,8 @@ class Masker:
                 rewritten_doc.append((s, e, t))
             spans = rewritten_doc
             spans.extend(_scan_literal_index(text, doc_index, active_doc_terms, require_word_boundary=True))
+            if compact_pair is not None:
+                spans.extend(_scan_spaced(doc_index, active_doc_terms, require_wb=True))
 
         # 即便关闭全局 use_vault_terms，也保持当前文档已入库的高专指词条类型一致（防止 [[PROJECT_1]] vs [[PLACE_3]] 分裂）
         v_type_map = self._vault_exact_type_map_cached()
@@ -486,6 +802,8 @@ class Masker:
 
         if self._bl_index:
             spans.extend(_scan_literal_index(text, self._bl_index, self._bl_map, require_word_boundary=False))
+            if compact_pair is not None:
+                spans.extend(_scan_spaced(self._bl_index, self._bl_map, require_wb=False))
 
         if self.use_vault_terms:
             v_map, v_index = self._vault_term_map_and_index()
@@ -499,6 +817,8 @@ class Masker:
                     rewritten.append((s, e, t))
                 spans = rewritten
                 spans.extend(_scan_literal_index(text, v_index, v_map, require_word_boundary=True))
+                if compact_pair is not None:
+                    spans.extend(_scan_spaced(v_index, v_map, require_wb=True))
 
         if self.enabled is not None:
             spans = [s for s in spans if s[2] in self.enabled]
@@ -566,6 +886,8 @@ class Masker:
 
         token = self.vault.get_or_create(effective_type, value, haystack=text)
         self.vault.bump(token)
+        if self._in_document_scope and effective_type in ("ORG", "PROJECT", "TAXORG") and len(value) >= 5:
+            self.register_document_term(value, effective_type)
         if stats is not None:
             stats[effective_type] = stats.get(effective_type, 0) + 1
         lead = text[: len(text) - len(text.lstrip())]
@@ -585,6 +907,8 @@ class Masker:
             value = text[start:end]
             token = self.vault.get_or_create(type_, value, haystack=text)
             self.vault.bump(token)
+            if self._in_document_scope and type_ in ("ORG", "PROJECT", "TAXORG") and len(value.strip()) >= 5:
+                self.register_document_term(value, type_)
             out.append(token)
             items.append(MaskItem(type_, token, 1))
             if stats is not None:
@@ -708,6 +1032,31 @@ class Masker:
         suspects = sum(1 for _, _, c in hits if not c)
         return confident, suspects
 
+    def _collect_doc_review_hits(self, text: str, max_chars: int = 50000) -> List[Tuple[str, str]]:
+        if not self._doc_review_terms or not text:
+            return []
+        r_index = self._doc_review_index_cached()
+        if not r_index:
+            return []
+        scan_text = text if len(text) <= max_chars else text[:max_chars]
+        hits: List[Tuple[str, str]] = []
+        seen: set[Tuple[str, str]] = set()
+        for s, e, t in _scan_literal_index(scan_text, r_index, self._doc_review_terms, require_word_boundary=True):
+            val = scan_text[s:e].strip()
+            if len(val) < 2 or rules.is_token(val):
+                continue
+            if self.blacklist and val in self.blacklist:
+                continue
+            if self.whitelist and val in self.whitelist:
+                continue
+            if self.enabled is not None and t not in self.enabled:
+                continue
+            pair = (t, val)
+            if pair not in seen:
+                seen.add(pair)
+                hits.append(pair)
+        return hits
+
     def audit_ner_entities(self, text: str, max_chars: int = 50000) -> List[Tuple[str, str]]:
         """返回本地 NER 模型识别出的疑似未脱敏实体列表 [(类型, 文本), ...]。
 
@@ -720,12 +1069,18 @@ class Masker:
             self._last_ner_ran = False
             return []
 
+        hits: List[Tuple[str, str]] = []
+        seen: set[Tuple[str, str]] = set()
+
+        def _append(pair: Tuple[str, str]) -> None:
+            if pair not in seen:
+                seen.add(pair)
+                hits.append(pair)
+
         if self.use_ner and self._last_ner_ran:
             pending = self._pending_ner_alerts
             self._pending_ner_alerts = []
             self._last_ner_ran = False
-            hits: List[Tuple[str, str]] = []
-            seen: set[Tuple[str, str]] = set()
             for t, val in pending:
                 val_clean = val.strip()
                 if len(val_clean) < 2 or rules.is_token(val_clean):
@@ -738,29 +1093,26 @@ class Masker:
                     continue
                 if val_clean not in text:
                     continue
-                pair = (t, val_clean)
-                if pair not in seen:
-                    seen.add(pair)
-                    hits.append(pair)
-            return hits
+                _append((t, val_clean))
+        else:
+            try:
+                from .ner import NERDetector
+                det = NERDetector.get_instance()
+                if det:
+                    scan_text = text if len(text) <= max_chars else text[:max_chars]
+                    spans = det.find_spans(scan_text, min_conf=self.ner_review_threshold)
+                    for s, e, t in spans:
+                        val = scan_text[s:e].strip()
+                        if not rules.is_token(val) and len(val) >= 2:
+                            if self.blacklist and val in self.blacklist:
+                                continue
+                            if self.whitelist and val in self.whitelist:
+                                continue
+                            if self.enabled is None or t in self.enabled:
+                                _append((t, val))
+            except Exception:
+                pass
 
-        try:
-            from .ner import NERDetector
-            det = NERDetector.get_instance()
-            if not det:
-                return []
-            scan_text = text if len(text) <= max_chars else text[:max_chars]
-            spans = det.find_spans(scan_text, min_conf=self.ner_review_threshold)
-            hits: List[Tuple[str, str]] = []
-            for s, e, t in spans:
-                val = scan_text[s:e].strip()
-                if not rules.is_token(val) and len(val) >= 2:
-                    if self.blacklist and val in self.blacklist:
-                        continue
-                    if self.whitelist and val in self.whitelist:
-                        continue
-                    if self.enabled is None or t in self.enabled:
-                        hits.append((t, val))
-            return hits
-        except Exception:
-            return []
+        for pair in self._collect_doc_review_hits(text, max_chars=max_chars):
+            _append(pair)
+        return hits

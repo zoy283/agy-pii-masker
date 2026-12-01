@@ -318,8 +318,12 @@ def process_csv(src: str, dst: str, masker: Masker, action: str, res: FileResult
 
     if not header_ok:
         if action == "mask":
-            out = masker.mask_text(text, res.stats).text
-            _audit(out, masker, res)
+            masker.preseed_document_terms(text)
+            try:
+                out = masker.mask_text(text, res.stats).text
+                _audit(out, masker, res)
+            finally:
+                masker.clear_document_terms()
         else:
             out = masker.restore_text(text)
         write_text(dst, out, enc)
@@ -327,17 +331,21 @@ def process_csv(src: str, dst: str, masker: Masker, action: str, res: FileResult
         return
 
     if action == "mask":
-        for r, row in enumerate(rows):
-            for c, cell in enumerate(row):
-                if not cell:
-                    continue
-                t = col_types[c] if c < len(col_types) else None
-                if t and r > 0 and cell.strip().lower() not in _EMPTY_MARKERS and not is_token(cell.strip()):
-                    row[c] = masker.mask_cell(cell, t, res.stats).text
-                else:
-                    masked = masker.mask_text(cell, res.stats).text
-                    if masked != cell:
-                        row[c] = masked
+        masker.preseed_document_terms(text)
+        try:
+            for r, row in enumerate(rows):
+                for c, cell in enumerate(row):
+                    if not cell:
+                        continue
+                    t = col_types[c] if c < len(col_types) else None
+                    if t and r > 0 and cell.strip().lower() not in _EMPTY_MARKERS and not is_token(cell.strip()):
+                        row[c] = masker.mask_cell(cell, t, res.stats).text
+                    else:
+                        masked = masker.mask_text(cell, res.stats).text
+                        if masked != cell:
+                            row[c] = masked
+        finally:
+            pass
     else:
         for row in rows:
             for c, cell in enumerate(row):
@@ -349,7 +357,10 @@ def process_csv(src: str, dst: str, masker: Masker, action: str, res: FileResult
     csv.writer(buf, dialect=dialect, lineterminator=lineterm).writerows(rows)
     out = buf.getvalue()
     if action == "mask":
-        _audit(out, masker, res)
+        try:
+            _audit(out, masker, res)
+        finally:
+            masker.clear_document_terms()
     write_text(dst, out, enc)
 
 
@@ -1002,6 +1013,9 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
         seen_free_texts: set[str] = set()
 
         try:
+            if action == "mask":
+                masker.clear_document_terms()
+                masker._in_document_scope = True
             for ws in wb.worksheets:
                 header_row, col_types = _xlsx_header(ws)
                 data_start = _data_start_row(ws, header_row) if header_row else 0
