@@ -277,7 +277,6 @@ def process_text(src: str, dst: str, masker: Masker, action: str, res: FileResul
         try:
             out = masker.mask_text(text, res.stats).text
             _audit(out, masker, res)
-            _finalize_ner_alerts(res, masker)
         finally:
             masker.clear_document_terms()
     else:
@@ -359,7 +358,6 @@ def process_csv(src: str, dst: str, masker: Masker, action: str, res: FileResult
             csv.writer(buf, dialect=dialect, lineterminator=lineterm).writerows(rows)
             out = buf.getvalue()
             _audit(out, masker, res)
-            _finalize_ner_alerts(res, masker)
         finally:
             masker.clear_document_terms()
     else:
@@ -1339,7 +1337,6 @@ def process_pdf(src: str, dst: str, masker: Masker, action: str, res: FileResult
         try:
             out = masker.mask_text(text, res.stats).text
             _audit(out, masker, res)
-            _finalize_ner_alerts(res, masker)
         finally:
             masker.clear_document_terms()
     else:
