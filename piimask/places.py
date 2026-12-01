@@ -60,6 +60,7 @@ _TAIL_STOP = (
     "行政村", "自然村", "示范村", "文明村", "空心村", "中心村", "城中村",
     "地球村", "度假村", "开源社区", "开发者社区", "特色小镇", "工业重镇",
     "繁华街道", "商业街道", "步行街道", "这条街道", "那条街道", "该镇", "邻村", "该村", "本村", "新兴街道",
+    "城乡",
 )
 
 
@@ -68,6 +69,13 @@ def _extract_generic_place(match: "re.Match", text: str) -> Optional[Span]:
     suffix = match.group(2)
     start = match.start(1)
     end = match.end()
+
+    # 排除“住房和城乡建设局”“城乡规划”等把“城乡”误切成“某某乡”
+    if suffix == "乡" and (
+        raw_name.endswith("城")
+        or (end < len(text) and text[end] in "建规统发一居结合")
+    ):
+        return None
 
     # 若前缀包含省市区县字，仅截取最后一个行政字之后的部分（如“余杭区仓前” -> “仓前”），
     # 避免误吞前序区县又保证不会因区县先脱敏导致二次脱敏非幂等。

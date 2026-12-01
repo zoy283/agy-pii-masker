@@ -734,12 +734,17 @@ def find_names(text: str) -> List[Span]:
 
 _ORG_STRONG_SUFFIX = (
     "有限责任公司", "股份有限公司", "有限公司", "集团", "分公司", "子公司",
-    "事务所", "研究院", "设计院", "合作社", "工作室", "基金会", "协会",
+    "事务所", "研究院", "设计院", "设计研究院", "建筑设计院", "工程咨询院",
+    "测绘院", "勘察院", "规划院", "检测院",
+    "合作社", "工作室", "基金会", "协会",
     "银行", "支行", "分行", "信用社", "营业部",
     # 政府机关 / 事业单位
     "人民政府", "政府", "街道办事处", "办事处", "管委会", "村委会", "居委会",
     "委员会", "法院", "检察院", "派出所", "公安局", "财政局", "教育局",
-    "管理局", "监督局", "分局", "总局",
+    "建设局", "住建局", "自然资源局", "规划局", "环保局", "生态环境局",
+    "交通运输局", "水利局", "农业农村局", "审计局", "统计局", "民政局",
+    "人社局", "医保局", "卫健委", "发改委", "经信局", "科技局", "商务局",
+    "文旅局", "应急管理局", "管理局", "监督局", "分局", "总局", "管理处",
 )
 _ORG_WEAK_SUFFIX = ("公司", "中心", "医院", "学校", "大学", "学院", "工厂", "厂",
                     "商行", "商店", "门市部", "农场", "酒店", "宾馆", "超市", "药房", "诊所", "物业")
@@ -757,9 +762,11 @@ _ORG_EXTRA_STOPS = frozenset({
     "根据", "按照", "依照", "前往", "报送", "投保公司", "投保", "开户行", "开户银行",
     "转入", "转给", "合作方", "曾任职", "任职", "突发", "不适", "入住", "并移送",
     "移送", "涉及", "提交", "设立", "成立", "就读", "符合", "抵押给", "抵押",
+    "开票方", "收款方", "付款方", "出票方", "施工方", "设计方", "监理方",
+    "承建方", "承包方", "发包方", "开发商", "是由", "系由", "均由", "提供",
 })
 
-# 通用行业/机构泛称，绝不误脱为专名机构
+# 通用行业/机构泛称与国家级公开部委，绝不误脱为专名机构
 _ORG_GENERIC_EXACT = frozenset({
     "互联网公司", "房地产公司", "科技公司", "贸易公司", "商业银行", "地方政府",
     "人民法院", "基层法院", "审计委员会", "律师事务所", "会计师事务所",
@@ -770,6 +777,15 @@ _ORG_GENERIC_EXACT = frozenset({
     "民营厂", "民办学校", "营业部", "企业", "单位", "公司", "机构", "事务所",
     "股份有限公司", "有限责任公司", "有限公司", "委员会", "研究所", "研究院",
     "第一稽查局", "税务机关",
+    "市政府", "省政府", "区政府", "县政府", "镇政府", "乡政府",
+    "管理处", "建设局", "住建局", "自然资源局", "规划局", "医保局", "发改委",
+    "测绘院", "勘察院", "规划院", "检测院",
+    # 国家级公开部委与机关（保留完整法条与政策引用语境）
+    "国务院", "财政部", "国家税务总局", "税务总局", "司法部", "商务部",
+    "住建部", "住房和城乡建设部", "自然资源部", "人力资源和社会保障部",
+    "中国人民银行", "证监会", "中国证监会", "国家发展和改革委员会", "国家发改委",
+    "国家市场监督管理总局", "最高人民法院", "最高人民检察院",
+    "全国人大常委会", "全国人民代表大会",
 })
 _ORG_GENERIC_PREFIX_WORDS = frozenset({
     "互联网", "房地产", "商业", "地方", "人民", "基层", "审计", "律师", "会计师",
@@ -789,7 +805,12 @@ _ORG_VALUE_RE = re.compile(rf"[{CJK}A-Za-z0-9·（）()]{{2,36}}")
 _ORG_TAIL_OK = set("公司集团厂店行中心院校院所部会站场室队社")
 
 
-_ORG_LEAD_WORDS = re.compile(r"(?:名称为|更正为|变更为|更名为|称为|作为|定为|改为|投保公司为|开户行为)")
+_ORG_LEAD_WORDS = re.compile(
+    r"(?:名称为|更正为|变更为|更名为|称为|作为|定为|改为|投保公司为|开户行为|"
+    r"是由|系由|均由|开票方|收款方|付款方|出票方|购买方|销售方|承建方|"
+    r"施工方|设计方|监理方|代建方|受托方|委托方|发包方|承包方|出租方|"
+    r"承租方|开发商|供应商|服务商|采购方|被投资企业)"
+)
 _NON_ORG_UNIT_RE = re.compile(r"(?:人民币|万元|元/|角分|平均工资|考核|比例|百分比|\d+/\d+)")
 
 
@@ -946,6 +967,15 @@ _ADDR_STOP_KEYWORDS = (
     "银行账号", "账号", "纳税人", "统一社会信用代码", "公民身份号码", "身份证", "微信",
 )
 _ADDR_NON_PLACE_RE = re.compile(r"^(?:同上|详见附件|见附件|与营业执照一致|暂未|暂无|无|略)")
+_ADDR_GENERIC_ANCHORS = frozenset({
+    "商住小区", "住宅小区", "老旧小区", "新建小区", "普通小区", "高档小区",
+    "商业小区", "居民小区", "安置小区", "工业园区", "产业园区", "科技园区",
+    "物流园区", "商业广场", "购物广场", "办公大厦", "商务大厦", "农贸市场",
+    "消费市场", "资本市场", "人才市场", "交易市场",
+})
+_ADDR_ANCHOR_SUFFIX_RE = re.compile(
+    r"(?:小区|园区|开发区|广场|大厦|花园|公寓|写字楼|商城|市场|天地)$"
+)
 
 
 def find_addresses(text: str) -> List[Span]:
@@ -996,7 +1026,15 @@ def find_addresses(text: str) -> List[Span]:
         cand = text[i:j]
         if not (6 <= len(cand) <= 80):
             continue
-        if not (re.search(rf"[{CJK}]", cand) and (re.search(r"\d", cand) or re.search(r"[省市区县]", cand))):
+        has_digit = bool(re.search(r"\d", cand))
+        if not has_digit and not is_word_aligned(text, i, j):
+            continue
+        # 剔除锚点后缀本身自带的“区/园”字（如“商住小区”“工业园区”），防止自证通过省市区县门槛
+        cand_body = _ADDR_ANCHOR_SUFFIX_RE.sub("", cand)
+        has_admin = bool(re.search(r"[省市区县]", cand_body))
+        if not (re.search(rf"[{CJK}]", cand) and (has_digit or has_admin)):
+            continue
+        if not has_digit and not has_admin and any(cand.endswith(ga) for ga in _ADDR_GENERIC_ANCHORS):
             continue
         out.append((i, j, "ADDRESS"))
     return out
@@ -1160,6 +1198,9 @@ _LICENSE_LABEL_RE = re.compile(
     r"资质证书号|备案号|批准文号)\s*(?:[:：]\s*|为\s*)?"
 )
 _LICENSE_VALUE_RE = re.compile(rf"[{CJK}0-9A-Za-z\-（）()／/]{{5,32}}")
+_LICENSE_GENERIC_RE = re.compile(
+    rf"(?:建|地|施|预售|售|规划)字第\s*[0-9A-Za-z\-]{{6,24}}\s*号"
+)
 
 
 def find_licenses(text: str) -> List[Span]:
@@ -1171,6 +1212,8 @@ def find_licenses(text: str) -> List[Span]:
         val = re.split(r"[，,。;；、\s]", vm.group(0))[0]
         if len(val) >= 5 and re.search(r"\d{4,}", val):
             out.append((vm.start(), vm.start() + len(val), "LICENSE"))
+    for m in _LICENSE_GENERIC_RE.finditer(text):
+        out.append((m.start(), m.end(), "LICENSE"))
     return out
 
 
@@ -1248,6 +1291,15 @@ _DOCNO_STOP_WORDS = (
 _DOCNO_GENERIC_PREFIX = frozenset({
     "合同", "附件", "产品批次", "批次", "条款", "表格", "附表", "协议", "清单",
 })
+# 国家级公开法律法规/规范性文件文号前缀，默认保留以便准确引用税法条文
+_PUBLIC_NATIONAL_DOCNO_PREFIXES = frozenset({
+    "国税发", "国税函", "国税公告", "税总发", "税总函", "税总公告",
+    "税总货劳函", "税总纳服发", "税总征科发",
+    "财税", "财预", "财会", "财办税", "财企", "财法",
+    "国发", "国办发", "国办函",
+    "国家税务总局公告", "财政部税务总局公告", "财政部公告",
+    "发改价格", "建房", "建市", "建标", "建质",
+})
 
 
 def find_doc_numbers(text: str) -> List[Span]:
@@ -1274,7 +1326,7 @@ def find_doc_numbers(text: str) -> List[Span]:
                     i += len(w)
                     changed = True
                     break
-        if len(prefix) < 2 or prefix in _DOCNO_GENERIC_PREFIX:
+        if len(prefix) < 2 or prefix in _DOCNO_GENERIC_PREFIX or prefix in _PUBLIC_NATIONAL_DOCNO_PREFIXES:
             continue
         out.append((i, m.end(), "DOCNO"))
     return out
