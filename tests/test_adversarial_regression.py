@@ -812,6 +812,211 @@ class TestAdversarialRegression(unittest.TestCase):
                 wb_orig.close()
                 wb_rest.close()
 
+    def test_11_embedded_image_warnings(self):
+        import base64
+        import io
+        import zipfile
+        from docx import Document
+        from openpyxl import Workbook
+        from openpyxl.drawing.image import Image as XLImage
+        from pptx import Presentation
+        from pptx.util import Inches
+
+        png_bytes = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        )
+        expected_note = "文档包含 1 张内嵌图片（未自动脱敏，请人工核查是否含证照/印章/截图）"
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            v = Vault()
+            m = Masker(v, use_ner=False, audit_ner=False, whitelist=set(), blacklist=set())
+
+            # 1) DOCX with embedded image
+            docx_src = td_p / "img.docx"
+            docx_m = td_p / "img_m.docx"
+            docx_r = td_p / "img_r.docx"
+            doc = Document()
+            doc.add_paragraph("甲方：浙江星辰科技有限公司")
+            doc.add_picture(io.BytesIO(png_bytes))
+            doc.save(docx_src)
+
+            res_dm = FileResult(src=str(docx_src), dst=str(docx_m), fmt="docx", action="mask")
+            process(str(docx_src), str(docx_m), m, "mask", res_dm)
+            self.assertIn(expected_note, res_dm.notes)
+            with zipfile.ZipFile(docx_m, "r") as zf:
+                self.assertTrue(any(n.lower().startswith("word/media/") for n in zf.namelist()))
+            res_dr = FileResult(src=str(docx_m), dst=str(docx_r), fmt="docx", action="restore")
+            process(str(docx_m), str(docx_r), m, "restore", res_dr)
+            self.assertNotIn(expected_note, res_dr.notes)
+            self.assertEqual(extract_all_text(str(docx_src)), extract_all_text(str(docx_r)))
+
+            # 2) XLSX with embedded image
+            xlsx_src = td_p / "img.xlsx"
+            xlsx_m = td_p / "img_m.xlsx"
+            xlsx_r = td_p / "img_r.xlsx"
+            wb = Workbook()
+            ws = wb.active
+            ws.append(["单位名称", "浙江星辰科技有限公司"])
+            ws.add_image(XLImage(io.BytesIO(png_bytes)), "A3")
+            wb.save(xlsx_src)
+            wb.close()
+
+            res_xm = FileResult(src=str(xlsx_src), dst=str(xlsx_m), fmt="xlsx", action="mask")
+            process(str(xlsx_src), str(xlsx_m), m, "mask", res_xm)
+            self.assertIn(expected_note, res_xm.notes)
+            with zipfile.ZipFile(xlsx_m, "r") as zf:
+                self.assertTrue(any(n.lower().startswith("xl/media/") for n in zf.namelist()))
+            res_xr = FileResult(src=str(xlsx_m), dst=str(xlsx_r), fmt="xlsx", action="restore")
+            process(str(xlsx_m), str(xlsx_r), m, "restore", res_xr)
+            self.assertNotIn(expected_note, res_xr.notes)
+            self.assertIn("浙江星辰科技有限公司", extract_all_text(str(xlsx_r)))
+
+            # 3) PPTX with embedded image
+            pptx_src = td_p / "img.pptx"
+            pptx_m = td_p / "img_m.pptx"
+            pptx_r = td_p / "img_r.pptx"
+            prs = Presentation()
+            slide = prs.slides.add_slide(prs.slide_layouts[6])
+            tb = slide.shapes.add_textbox(Inches(1), Inches(0.5), Inches(6), Inches(1))
+            tb.text_frame.text = "合作方：浙江星辰科技有限公司"
+            slide.shapes.add_picture(io.BytesIO(png_bytes), Inches(1), Inches(2))
+            prs.save(pptx_src)
+
+            res_pm = FileResult(src=str(pptx_src), dst=str(pptx_m), fmt="pptx", action="mask")
+            process(str(pptx_src), str(pptx_m), m, "mask", res_pm)
+            self.assertIn(expected_note, res_pm.notes)
+            with zipfile.ZipFile(pptx_m, "r") as zf:
+                self.assertTrue(any(n.lower().startswith("ppt/media/") for n in zf.namelist()))
+            res_pr = FileResult(src=str(pptx_m), dst=str(pptx_r), fmt="pptx", action="restore")
+            process(str(pptx_m), str(pptx_r), m, "restore", res_pr)
+            self.assertNotIn(expected_note, res_pr.notes)
+            self.assertEqual(extract_all_text(str(pptx_src)), extract_all_text(str(pptx_r)))
+
+            # 4) Mixed text + image PDF
+            pdf_src = td_p / "mixed.pdf"
+            pdf_m = td_p / "mixed.pdf.txt"
+            stream = b"BT /F1 12 Tf 72 720 Td (Tel: 13800138000) Tj ET"
+            objs = [
+                b"<< /Type /Catalog /Pages 2 0 R >>",
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> >>",
+                b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 >>\nstream\n\x00\xff\x00\nendstream",
+            ]
+            pdf_buf = bytearray(b"%PDF-1.4\n")
+            offs = [0]
+            for idx, body in enumerate(objs, 1):
+                offs.append(len(pdf_buf))
+                pdf_buf += f"{idx} 0 obj\n".encode() + body + b"\nendobj\n"
+            xref_pos = len(pdf_buf)
+            pdf_buf += f"xref\n0 {len(objs)+1}\n0000000000 65535 f \n".encode()
+            for off in offs[1:]:
+                pdf_buf += f"{off:010d} 00000 n \n".encode()
+            pdf_buf += f"trailer\n<< /Size {len(objs)+1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode()
+            pdf_src.write_bytes(bytes(pdf_buf))
+
+            res_pdf = FileResult(src=str(pdf_src), dst=str(pdf_m), fmt="pdf", action="mask")
+            process(str(pdf_src), str(pdf_m), m, "mask", res_pdf)
+            self.assertIn(expected_note, res_pdf.notes)
+            self.assertNotIn("13800138000", pdf_m.read_text(encoding="utf-8"))
+
+    def test_12_cjk_spaced_matching_and_derived_aliases(self):
+        v = Vault()
+        m = Masker(v, use_ner=True, audit_ner=True, whitelist=set(), blacklist=set())
+
+        # 1) Known document term + spaced typography variant + lossless spaced restore
+        doc_spaced = (
+            "临 江 锦 城 商 业 中 心 二 期\n"
+            "拟 稿 人 张三\n"
+            "名单：张三 李四 王五\n"
+            "项目全称为临江锦城商业中心二期，现进入审核流程。"
+        )
+        m.preseed_document_terms(doc_spaced)
+        try:
+            masked_spaced = m.mask_text(doc_spaced).text
+        finally:
+            m.clear_document_terms()
+        self.assertNotIn("临 江 锦 城 商 业 中 心 二 期", masked_spaced)
+        self.assertNotIn("临江锦城商业中心二期", masked_spaced)
+        self.assertIn("拟 稿 人 [[NAME_", masked_spaced)
+        # "张三 李四 王五" and exact original spaces on restore must survive untouched
+        restored_spaced = m.restore_text(masked_spaced)
+        self.assertEqual(restored_spaced, doc_spaced)
+
+        # 2) Standalone CJK-spaced title line without unspaced occurrence
+        v2 = Vault()
+        m2 = Masker(v2, use_ner=True, audit_ner=True, whitelist=set(), blacklist=set())
+        standalone = "浙 江 宏 远 置 业 有 限 公 司\n项目概况说明"
+        masked_sa = m2.mask_text(standalone).text
+        self.assertNotIn("浙 江 宏 远 置 业 有 限 公 司", masked_sa)
+        self.assertIn("[[ORG_", masked_sa)
+        self.assertEqual(m2.restore_text(masked_sa), standalone)
+
+        # 3) Tiered derived aliases + generic term exclusion + 2-3 char alert only on presence
+        v3 = Vault()
+        m3 = Masker(v3, use_ner=False, audit_ner=True, whitelist=set(), blacklist=set())
+        with tempfile.TemporaryDirectory() as td:
+            src_txt = Path(td) / "alias_doc.txt"
+            dst_txt = Path(td) / "alias_doc_masked.txt"
+            src_txt.write_text(
+                "本项目为临江锦城商业中心二期。商业中心配套及房地产开发均由浙江华星幕墙装饰有限公司承建。\n"
+                "后文简称临江锦城商业中心、锦城商业中心，以及华星幕墙装饰共同推进。\n"
+                "补充说明：华星于本月底提交竣工资料。\n",
+                encoding="utf-8",
+            )
+            res_a = FileResult(src=str(src_txt), dst=str(dst_txt), fmt="txt", action="mask")
+            process(str(src_txt), str(dst_txt), m3, "mask", res_a)
+            out_a = dst_txt.read_text(encoding="utf-8")
+
+        for leaked in ("临江锦城商业中心二期", "临江锦城商业中心", "锦城商业中心", "浙江华星幕墙装饰有限公司", "华星幕墙装饰"):
+            self.assertNotIn(leaked, out_a)
+        for kept in ("商业中心配套", "房地产开发", "华星于本月底"):
+            self.assertIn(kept, out_a)
+        self.assertIn(("ORG", "华星"), res_a.ner_alerts)
+        # Document scope cleared after process(): standalone mask_text with use_vault_terms=False stays isolated
+        iso_out = m3.mask_text("华星幕墙装饰正在施工").text
+        self.assertIn("华星幕墙装饰", iso_out)
+
+    def test_13_ner_alerts_strict_denoise_and_dedup(self):
+        from piimask.engine import consolidate_ner_alerts
+        from piimask.ner import _clean_entity_span
+
+        # 1) Generic fragments, CJK-spaced fragments, multi-type dupes, substring fragments
+        raw_alerts = [
+            ("ORG", "分局"),
+            ("ORG", "派出所"),
+            ("ORG", "发改部门"),
+            ("ORG", "世家"),
+            ("ORG", "锦 城 商"),
+            ("PLACE", "业 中 心"),
+            ("PLACE", "临江锦城世"),
+            ("ORG", "临江锦城世家"),
+            ("PLACE", "临江锦城世家"),
+            ("PLACE", "锦城世家"),
+            ("ORG", "已脱敏测试公司"),
+            ("ORG", "已知短商号"),
+        ]
+        cleaned = consolidate_ner_alerts(raw_alerts, masked_compacts={"已脱敏测试公司"})
+        self.assertEqual(cleaned, [("ORG", "临江锦城世家"), ("ORG", "已知短商号")])
+
+        # 2) Truncated English fragment vs valid full English organization
+        bad_txt = "Welcome to Beijing Huayuan Technology Co."
+        # Slice starting mid-word ("ijing Huayuan Technology")
+        bad_s = bad_txt.index("ijing")
+        bad_e = bad_s + len("ijing Huayuan Technology")
+        self.assertIsNone(_clean_entity_span(bad_txt, bad_s, bad_e, "ORG"))
+
+        line_broken = "Be\nijing Huayuan Technology is a partner."
+        lb_s = line_broken.index("ijing")
+        lb_e = lb_s + len("ijing Huayuan Technology")
+        self.assertIsNone(_clean_entity_span(line_broken, lb_s, lb_e, "ORG"))
+
+        ok_s = bad_txt.index("Beijing")
+        ok_e = ok_s + len("Beijing Huayuan Technology")
+        self.assertEqual(_clean_entity_span(bad_txt, ok_s, ok_e, "ORG"), (ok_s, ok_e, "ORG"))
+
 
 if __name__ == "__main__":
     unittest.main()
