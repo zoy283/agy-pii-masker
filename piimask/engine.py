@@ -6,9 +6,9 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from . import rules
+from . import places, rules
 from .rules import Span, priority_of
-from .segmenter import is_common_non_name, is_word_aligned
+from .segmenter import is_common_non_name, is_word_aligned, pos_tokenize
 from .vault import Vault
 
 # 占位符匹配：宽容对待模型可能造成的“变形”（多空格、全角括号、单层方括号、转义反斜杠）
@@ -149,6 +149,58 @@ _VAULT_ALWAYS_TYPES = frozenset({
     "PROJCODE", "DOCNO", "TAXCODE", "SECRET", "IP", "SOCIAL",
 })
 _VAULT_LONG_TYPES = frozenset({"ORG", "TAXORG", "BANKNAME", "ADDRESS", "PROJECT"})
+_HIGH_SPEC_ALIGN_TYPES = frozenset({"PROJECT", "ORG", "TAXORG", "BANKNAME", "ADDRESS"})
+_ADMIN_CHARS_CALIB = set("省市区县州镇乡国")
+
+
+def _calibrate_rule_and_ner_spans(
+    text: str,
+    rule_spans: Sequence[Span],
+    ner_high_spans: Sequence[Tuple[int, int, str, float]],
+) -> List[Span]:
+    """规则与高置信 NER 的双向边界协同校准，替代盲目的“长区间通吃”：
+
+    1) 校准 A：当规则 ORG 严格包含高置信 NER ORG（score >= 0.90）且右端对齐、
+       规则多出的左前缀不含行政区划与地名（多为“开票方”“方案是由”等角色/叙述词）时，
+       采信 NER 的精准左边界；
+    2) 校准 B：当高置信 NER ORG 以单字行政区划后缀开头（如“市园林管理处”）且紧邻其左
+       恰好被 PLACE 匹配了前序地名（如“嵊州市”），向左合并为完整机构名，避免残留“嵊州”。
+    """
+    calibrated_rules: List[Span] = []
+    for rs, re_, rt in rule_spans:
+        new_rs = rs
+        if rt == "ORG":
+            for ns, ne, nt, sc in ner_high_spans:
+                if nt == "ORG" and sc >= 0.90 and new_rs < ns and ne == re_:
+                    extra = text[new_rs:ns]
+                    if not extra or len(extra) > 16:
+                        continue
+                    if any(ch in _ADMIN_CHARS_CALIB for ch in extra) or places.find_places(extra):
+                        continue
+                    if any(tag == "ns" for _, tag, _, _ in pos_tokenize(extra)):
+                        continue
+                    new_rs = ns
+        calibrated_rules.append((new_rs, re_, rt))
+
+    # 收集可用 PLACE 区间用于校准 B
+    place_spans: List[Tuple[int, int]] = [(s, e) for s, e, t in calibrated_rules if t == "PLACE"]
+    for ns, ne, nt, _ in ner_high_spans:
+        if nt == "PLACE":
+            place_spans.append((ns, ne))
+
+    calibrated_ner: List[Span] = []
+    for ns, ne, nt, _ in ner_high_spans:
+        new_ns = ns
+        if nt == "ORG" and 0 < ns < len(text) and text[ns] in "省市区县镇乡":
+            best_ps = ns
+            for ps, pe in place_spans:
+                if ps < ns and (pe == ns or pe == ns + 1):
+                    if ps < best_ps:
+                        best_ps = ps
+            new_ns = best_ps
+        calibrated_ner.append((new_ns, ne, nt))
+
+    return calibrated_rules + calibrated_ner
 
 
 class Masker:
@@ -188,6 +240,7 @@ class Masker:
             else set()
         )
         self.use_vault_terms: bool = bool(use_vault_terms)
+        self._doc_terms: Dict[str, str] = {}
         self.whitelisted_hits: List[Tuple[str, str]] = []
         self.restore_stats = {"restored": 0, "missing": 0, "missing_tokens": []}
 
@@ -227,9 +280,62 @@ class Masker:
             term_map.setdefault(val, ent_type)
         return term_map
 
+    def _vault_exact_type_map(self) -> Dict[str, str]:
+        """返回 Vault 中高专指实体的类型映射（仅用于防止同一词在同一文档分裂为不同类型编号）。"""
+        if not getattr(self.vault, "entries", None):
+            return {}
+        out: Dict[str, str] = {}
+        for entry in self.vault.entries:
+            val = str(entry.get("value") or "").strip()
+            ent_type = str(entry.get("type") or "").strip().upper()
+            if len(val) < 3 or ent_type not in _HIGH_SPEC_ALIGN_TYPES or rules.is_token(val):
+                continue
+            if val in self.blacklist or val in self.whitelist:
+                continue
+            out.setdefault(val, ent_type)
+        return out
+
+    def clear_document_terms(self) -> None:
+        self._doc_terms.clear()
+
+    def register_document_term(self, value: str, ent_type: str) -> None:
+        """登记当前文档内明确定义的高专指实体（仅服务于本文件内前后一致性）。"""
+        val = str(value or "").strip()
+        t = str(ent_type or "").strip().upper()
+        if len(val) < 3 or not t or rules.is_token(val) or self.has_tokens(val):
+            return
+        if val in self.blacklist or val in self.whitelist:
+            return
+        if val in rules._ORG_GENERIC_EXACT:
+            return
+        if t == "PROJECT":
+            if val.endswith(("项目", "工程")) and len(val) >= 5:
+                core = val[:-2].strip()
+                if len(core) >= 3 and core not in self.blacklist and core not in self.whitelist:
+                    self._doc_terms[core] = "PROJECT"
+                return
+            self._doc_terms[val] = "PROJECT"
+            return
+        self._doc_terms.setdefault(val, t)
+
+    def preseed_document_terms(self, text: str) -> None:
+        """对单个文档（<= 20 万字）做轻量级强定义实体预收集，解决“前文简称/后文定义”漏脱与类型分裂。"""
+        self._doc_terms.clear()
+        if not text or len(text) > 200_000:
+            return
+        for s, e, t in rules.find_projects(text):
+            self.register_document_term(text[s:e], t)
+        for s, e, t in rules.find_tax_orgs(text):
+            if e - s >= 5:
+                self.register_document_term(text[s:e], t)
+        for s, e, t in rules.find_orgs(text):
+            if e - s >= 6:
+                self.register_document_term(text[s:e], t)
+
     # -- 检测 -------------------------------------------------------------
     def detect(self, text: str, whole_cells: bool = False) -> List[Span]:
-        spans = rules.find_all(text, self.extra_rules, use_ner=False)
+        rule_spans = rules.find_all(text, self.extra_rules, use_ner=False)
+        ner_high: List[Tuple[int, int, str, float]] = []
         review_candidates: List[Tuple[int, int, str, float]] = []
 
         if self.use_ner and text:
@@ -242,11 +348,40 @@ class Masker:
                     scored = det.find_scored_spans(text, min_conf=self.ner_review_threshold)
                     for s, e, t, sc in scored:
                         if sc >= self.ner_auto_threshold:
-                            spans.append((s, e, t))
+                            ner_high.append((s, e, t, sc))
                         else:
                             review_candidates.append((s, e, t, sc))
             except Exception:
                 pass
+
+        spans = _calibrate_rule_and_ner_spans(text, rule_spans, ner_high)
+
+        # 文档级强定义实体回灌 + 同段内 PROJECT 实体就地对齐
+        active_doc_terms: Dict[str, str] = dict(self._doc_terms)
+        for s, e, t in rule_spans:
+            if t == "PROJECT":
+                pval = text[s:e].strip()
+                if len(pval) >= 3 and pval not in self.blacklist and pval not in self.whitelist:
+                    active_doc_terms.setdefault(pval, "PROJECT")
+
+        if active_doc_terms:
+            rewritten_doc: List[Span] = []
+            for s, e, t in spans:
+                if t != "CUSTOM":
+                    sub = text[s:e]
+                    if sub in active_doc_terms:
+                        t = active_doc_terms[sub]
+                rewritten_doc.append((s, e, t))
+            spans = rewritten_doc
+            spans.extend(_find_literal_bucket(text, active_doc_terms, require_word_boundary=True))
+
+        # 即便关闭全局 use_vault_terms，也保持当前文档已入库的高专指词条类型一致（防止 [[PROJECT_1]] vs [[PLACE_3]] 分裂）
+        v_type_map = self._vault_exact_type_map()
+        if v_type_map:
+            spans = [
+                (s, e, v_type_map[text[s:e]] if (t != "CUSTOM" and text[s:e] in v_type_map) else t)
+                for s, e, t in spans
+            ]
 
         if self.blacklist:
             bl_map = {w: "CUSTOM" for w in self.blacklist}

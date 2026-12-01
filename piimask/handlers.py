@@ -194,8 +194,12 @@ def process_text(src: str, dst: str, masker: Masker, action: str, res: FileResul
         _scan_text(text, masker, res)
         return
     if action == "mask":
-        out = masker.mask_text(text, res.stats).text
-        _audit(out, masker, res)
+        masker.preseed_document_terms(text)
+        try:
+            out = masker.mask_text(text, res.stats).text
+            _audit(out, masker, res)
+        finally:
+            masker.clear_document_terms()
     else:
         out = masker.restore_text(text)
     write_text(dst, out, enc)
@@ -402,8 +406,8 @@ def _handle_table(table, masker: Masker, action: str, res: FileResult) -> None:
         break
 
     is_kv_form = not any(header_types)
-    kv_handled_tcs: set[int] = set()
-    nested_handled_tcs: set[int] = set()
+    kv_handled_tcs: set = set()
+    handled_cell_tcs: set = set()
 
     for r, row in enumerate(rows):
         if is_kv_form and action in ("mask", "scan"):
@@ -424,6 +428,7 @@ def _handle_table(table, masker: Masker, action: str, res: FileResult) -> None:
                     not val_text
                     or val_text.lower() in _EMPTY_MARKERS
                     or is_token(val_text)
+                    or masker.has_tokens(val_text)
                     or _is_labelish(val_text)
                     or val_cell.tables
                     or not _cell_fits(val_text, lbl_t)
@@ -432,19 +437,20 @@ def _handle_table(table, masker: Masker, action: str, res: FileResult) -> None:
                 # 若 PROJECT 单元格已可通过正文预收集核名精准部分脱敏（如“天章华府项目”只脱“天章华府”），交由段落替换统一编号
                 if lbl_t == "PROJECT" and any(st == "PROJECT" for _, _, st in masker.detect(val_text)):
                     continue
-                kv_handled_tcs.add(id(val_cell._tc))
+                kv_handled_tcs.add(val_cell._tc)
                 if action == "scan":
                     res.stats[lbl_t] = res.stats.get(lbl_t, 0) + 1
                 else:
                     _mask_cell_text(val_cell, lbl_t, masker, res)
 
         for c, cell in enumerate(row.cells):
-            tc_id = id(cell._tc)
-            if tc_id in kv_handled_tcs:
+            tc = cell._tc
+            if tc in kv_handled_tcs or tc in handled_cell_tcs:
                 continue
+            handled_cell_tcs.add(tc)
             t = header_types[c] if c < len(header_types) else None
             text = cell.text.strip()
-            use_cell_rule = r > header_row and bool(t) and text.lower() not in _EMPTY_MARKERS and len(text) >= 2 and not is_token(text)
+            use_cell_rule = r > header_row and bool(t) and text.lower() not in _EMPTY_MARKERS and len(text) >= 2 and not is_token(text) and not masker.has_tokens(text)
             if action == "scan":
                 if use_cell_rule:
                     res.stats[t] = res.stats.get(t, 0) + 1
@@ -455,10 +461,8 @@ def _handle_table(table, masker: Masker, action: str, res: FileResult) -> None:
             else:
                 for p in cell.paragraphs:
                     _handle_paragraph(p, masker, action, res)
-            if tc_id not in nested_handled_tcs:
-                nested_handled_tcs.add(tc_id)
-                for inner in cell.tables:
-                    _handle_table(inner, masker, action, res)
+            for inner in cell.tables:
+                _handle_table(inner, masker, action, res)
 
 
 def _mask_xml_node(node, masker: Masker, action: str, res: FileResult) -> None:
@@ -568,42 +572,72 @@ def process_docx(src: str, dst: str, masker: Masker, action: str, res: FileResul
 
     doc = Document(src)
 
-    for p in doc.paragraphs:
-        _handle_paragraph(p, masker, action, res)
-    for table in doc.tables:
-        _handle_table(table, masker, action, res)
-    for section in doc.sections:
-        for part in (
-            section.header, section.footer,
-            section.first_page_header, section.first_page_footer,
-            section.even_page_header, section.even_page_footer,
-        ):
-            if part is None:
+    if action == "mask":
+        all_doc_text = "\n".join("".join(r.text for r in p.runs) for p in _all_paragraphs(doc))
+        masker.preseed_document_terms(all_doc_text)
+        for tbl in doc.tables:
+            for row in tbl.rows:
+                prev_tc = None
+                uniq_cells = []
+                for cell in row.cells:
+                    if cell._tc is not prev_tc:
+                        uniq_cells.append(cell)
+                        prev_tc = cell._tc
+                for idx_c in range(len(uniq_cells) - 1):
+                    lt = _label_type(uniq_cells[idx_c].text)
+                    if lt in ("PROJECT", "ORG", "TAXORG"):
+                        vt = uniq_cells[idx_c + 1].text.strip()
+                        if (
+                            vt
+                            and vt.lower() not in _EMPTY_MARKERS
+                            and not is_token(vt)
+                            and not masker.has_tokens(vt)
+                            and not _is_labelish(vt)
+                            and not uniq_cells[idx_c + 1].tables
+                            and _cell_fits(vt, lt)
+                        ):
+                            masker.register_document_term(vt, lt)
+
+    try:
+        for p in doc.paragraphs:
+            _handle_paragraph(p, masker, action, res)
+        for table in doc.tables:
+            _handle_table(table, masker, action, res)
+        for section in doc.sections:
+            for part in (
+                section.header, section.footer,
+                section.first_page_header, section.first_page_footer,
+                section.even_page_header, section.even_page_footer,
+            ):
+                if part is None:
+                    continue
+                for p in part.paragraphs:
+                    _handle_paragraph(p, masker, action, res)
+                for table in part.tables:
+                    _handle_table(table, masker, action, res)
+
+        cp = doc.core_properties
+        for attr, value in _docx_props(doc):
+            if not value:
                 continue
-            for p in part.paragraphs:
-                _handle_paragraph(p, masker, action, res)
-            for table in part.tables:
-                _handle_table(table, masker, action, res)
-
-    cp = doc.core_properties
-    for attr, value in _docx_props(doc):
-        if not value:
-            continue
-        if action == "scan":
-            _scan_text(value, masker, res)
-        elif action == "mask":
-            if attr in _PERSON_ATTRS and value.strip().lower() not in _GENERIC_AUTHORS and not is_token(value.strip()):
-                masked = masker.mask_cell(value, "NAME", res.stats).text
+            if action == "scan":
+                _scan_text(value, masker, res)
+            elif action == "mask":
+                if attr in _PERSON_ATTRS and value.strip().lower() not in _GENERIC_AUTHORS and not is_token(value.strip()):
+                    masked = masker.mask_cell(value, "NAME", res.stats).text
+                else:
+                    masked = masker.mask_text(value, res.stats).text
+                if masked != value:
+                    setattr(cp, attr, masked)
             else:
-                masked = masker.mask_text(value, res.stats).text
-            if masked != value:
-                setattr(cp, attr, masked)
-        else:
-            restored = masker.restore_text(value)
-            if restored != value:
-                setattr(cp, attr, restored)
+                restored = masker.restore_text(value)
+                if restored != value:
+                    setattr(cp, attr, restored)
 
-    _handle_docx_extra(doc, masker, action, res)
+        _handle_docx_extra(doc, masker, action, res)
+    finally:
+        if action == "mask":
+            masker.clear_document_terms()
 
     if action == "scan":
         return
@@ -678,6 +712,8 @@ def _label_type(text: str) -> Optional[str]:
         return None
     if t in _CELL_LABELS:
         return _CELL_LABELS[t]
+    if t.endswith(("费", "税", "类型", "车位", "面积", "金额", "单价", "成本", "价格", "合计", "小计", "比例")):
+        return None
     if t.endswith(("姓名", "组长", "成员")) and any(
         k in t for k in ("法定代表人", "负责人", "财务", "清算", "审核", "联系", "经办")
     ):
@@ -696,7 +732,7 @@ def _label_type(text: str) -> Optional[str]:
         return "LICENSE"
     if t.endswith(("证书编号", "证号", "证书号")):
         return "LICENSE"
-    if "产权" in t or "不动产" in t or "房产证" in t or "土地证" in t:
+    if any(k in t for k in ("不动产权证", "不动产证", "不动产单元", "房产证", "房屋所有权证", "土地使用权证", "土地证号", "产权证", "房产编号", "房源编号", "税源编号", "不动产编号")):
         return "PROPERTY"
     if t.endswith(("地址", "地点", "位置")):
         return "ADDRESS"
@@ -731,7 +767,7 @@ def _cell_fits(value: str, type_: str) -> bool:
     if type_ in ("INVOICECODE", "INVOICENO", "TAXCODE"):
         return bool(re.fullmatch(r"\d{4,20}", v))
     if type_ in ("LICENSE", "PROPERTY", "PROJCODE"):
-        return len(v) >= 4 and any(ch.isdigit() for ch in v)
+        return len(v) >= 4 and "." not in v and any(ch.isdigit() for ch in v) and not re.fullmatch(r"\d{1,6}", v)
     if type_ == "PLATE":
         return len(v) >= 6
     return len(v) >= 2
@@ -984,37 +1020,57 @@ def process_pptx(src: str, dst: str, masker: Masker, action: str, res: FileResul
         ) from exc
 
     prs = Presentation(src)
-    for slide in prs.slides:
-        for shape in _iter_pptx_shapes(slide.shapes):
-            if getattr(shape, "has_text_frame", False):
-                _handle_pptx_text_frame(shape.text_frame, masker, action, res)
-            if getattr(shape, "has_table", False):
-                _handle_pptx_table(shape.table, masker, action, res)
-        try:
-            if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
-                _handle_pptx_text_frame(slide.notes_slide.notes_text_frame, masker, action, res)
-        except Exception:
-            pass
+    if action == "mask":
+        chunks: List[str] = []
+        for slide in prs.slides:
+            for shape in _iter_pptx_shapes(slide.shapes):
+                if getattr(shape, "has_text_frame", False) and shape.text_frame:
+                    for p in shape.text_frame.paragraphs:
+                        t = "".join(r.text or "" for r in p.runs) or (p.text or "")
+                        if t:
+                            chunks.append(t)
+                if getattr(shape, "has_table", False):
+                    for row in shape.table.rows:
+                        for cell in row.cells:
+                            if cell.text:
+                                chunks.append(cell.text)
+        masker.preseed_document_terms("\n".join(chunks))
 
-    cp = prs.core_properties
-    for attr in ("author", "last_modified_by", "title", "subject", "comments", "keywords", "category"):
-        value = getattr(cp, attr, None)
-        if not value:
-            continue
-        sval = str(value)
-        if action == "scan":
-            _scan_text(sval, masker, res)
-        elif action == "mask":
-            if attr in _PERSON_ATTRS and sval.strip().lower() not in _GENERIC_AUTHORS and not is_token(sval.strip()):
-                masked = masker.mask_cell(sval, "NAME", res.stats).text
+    try:
+        for slide in prs.slides:
+            for shape in _iter_pptx_shapes(slide.shapes):
+                if getattr(shape, "has_text_frame", False):
+                    _handle_pptx_text_frame(shape.text_frame, masker, action, res)
+                if getattr(shape, "has_table", False):
+                    _handle_pptx_table(shape.table, masker, action, res)
+            try:
+                if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+                    _handle_pptx_text_frame(slide.notes_slide.notes_text_frame, masker, action, res)
+            except Exception:
+                pass
+
+        cp = prs.core_properties
+        for attr in ("author", "last_modified_by", "title", "subject", "comments", "keywords", "category"):
+            value = getattr(cp, attr, None)
+            if not value:
+                continue
+            sval = str(value)
+            if action == "scan":
+                _scan_text(sval, masker, res)
+            elif action == "mask":
+                if attr in _PERSON_ATTRS and sval.strip().lower() not in _GENERIC_AUTHORS and not is_token(sval.strip()):
+                    masked = masker.mask_cell(sval, "NAME", res.stats).text
+                else:
+                    masked = masker.mask_text(sval, res.stats).text
+                if masked != sval:
+                    setattr(cp, attr, masked)
             else:
-                masked = masker.mask_text(sval, res.stats).text
-            if masked != sval:
-                setattr(cp, attr, masked)
-        else:
-            restored = masker.restore_text(sval)
-            if restored != sval:
-                setattr(cp, attr, restored)
+                restored = masker.restore_text(sval)
+                if restored != sval:
+                    setattr(cp, attr, restored)
+    finally:
+        if action == "mask":
+            masker.clear_document_terms()
 
     if action == "scan":
         return
@@ -1065,8 +1121,12 @@ def process_pdf(src: str, dst: str, masker: Masker, action: str, res: FileResult
         _scan_text(text, masker, res)
         return
     if action == "mask":
-        out = masker.mask_text(text, res.stats).text
-        _audit(out, masker, res)
+        masker.preseed_document_terms(text)
+        try:
+            out = masker.mask_text(text, res.stats).text
+            _audit(out, masker, res)
+        finally:
+            masker.clear_document_terms()
     else:
         out = masker.restore_text(text)
     write_text(dst, out, "utf-8")

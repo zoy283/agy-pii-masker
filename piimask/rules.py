@@ -819,11 +819,16 @@ _ORG_SPLIT_CHAIN_RE = re.compile(
 )
 
 
+_ORG_DATE_LEAD_RE = re.compile(r"\d{2,4}年\d{1,2}月(?:\d{1,2}日)?[向在到由从]?")
+
+
 def _trim_org(pre: str) -> Optional[str]:
     i = 0
     while i < len(pre) and (pre[i] in _ORG_LEAD_STOP or pre[i].isdigit() or pre[i] in "、，,.。;；:：()（）"):
         i += 1
     pre = pre[i:]
+    # 剥离如“2019年9月30日向”之类的日期叙述前缀
+    pre = _ORG_DATE_LEAD_RE.split(pre)[-1]
     # 叙述句里的“名称为/更正为”不属于机构名
     hits = list(_ORG_LEAD_WORDS.finditer(pre))
     if hits:
