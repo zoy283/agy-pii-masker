@@ -92,11 +92,13 @@ def classify_header(text: object) -> Optional[str]:
 
 
 def _looks_like_header(cells: Sequence[object]) -> bool:
-    """表头行特征：都是短文本，且不含长数字（排除把数据行误判成表头）。"""
+    """表头行特征：都是短文本，且不含长数字或已脱敏占位符（排除把数据行误判成表头）。"""
     values = [str(c).strip() for c in cells if c is not None and str(c).strip()]
     if not values:
         return False
     for v in values:
+        if is_token(v) or "[[" in v:
+            return False
         if len(v) > 12 or re.search(r"\d{4,}", v) or "\n" in v:
             return False
     return True
@@ -171,7 +173,11 @@ def _audit(text: str, masker: Masker, res: FileResult) -> None:
         res.suspect += suspects
     ner_hits = masker.audit_ner_entities(text)
     if ner_hits:
-        res.ner_alerts.extend(ner_hits)
+        seen_alerts = set(res.ner_alerts)
+        for item in ner_hits:
+            if item not in seen_alerts:
+                seen_alerts.add(item)
+                res.ner_alerts.append(item)
     if masker.whitelisted_hits:
         res.whitelisted.extend(masker.whitelisted_hits)
         masker.whitelisted_hits = []
@@ -339,6 +345,8 @@ def _handle_paragraph(p, masker: Masker, action: str, res: FileResult) -> None:
     if action == "mask":
         spans = masker.detect(full)
         if not spans:
+            if masker.use_ner or len(full.strip()) >= 4:
+                _audit(full, masker, res)
             return
         edits = [(s, e, masker.token_for(full[s:e], t, res.stats)) for s, e, t in spans]
         _run_spans(p.runs, edits)
@@ -374,15 +382,66 @@ def _handle_table(table, masker: Masker, action: str, res: FileResult) -> None:
     header_row = 0
     header_types: List[Optional[str]] = [None] * len(rows[0].cells)
     for idx, row in enumerate(rows[:3]):
-        if not _looks_like_header([cell.text for cell in row.cells]):
+        row_texts = [cell.text for cell in row.cells]
+        if not _looks_like_header(row_texts):
             continue
-        types = [classify_header(cell.text) for cell in row.cells]
-        if sum(1 for t in types if t) >= 2:
-            header_row, header_types = idx, types
-            break
+        types = [classify_header(txt) for txt in row_texts]
+        typed_cols = [c for c, t in enumerate(types) if t]
+        if len(typed_cols) < 2:
+            continue
+        # 键值对表单（如“纳税人名称 | 值 | 纳税人识别号 | 值”，下一行仍是“纳税人地址 | 值”）不是多列数据表头
+        if idx + 1 < len(rows):
+            next_cells = rows[idx + 1].cells
+            next_labelish = sum(
+                1 for c in typed_cols
+                if c < len(next_cells) and _is_labelish(next_cells[c].text)
+            )
+            if next_labelish >= 1 and next_labelish * 2 >= len(typed_cols):
+                continue
+        header_row, header_types = idx, types
+        break
+
+    is_kv_form = not any(header_types)
+    kv_handled_tcs: set[int] = set()
+    nested_handled_tcs: set[int] = set()
 
     for r, row in enumerate(rows):
+        if is_kv_form and action in ("mask", "scan"):
+            uniq_cells = []
+            prev_tc = None
+            for cell in row.cells:
+                if cell._tc is not prev_tc:
+                    uniq_cells.append(cell)
+                    prev_tc = cell._tc
+            for idx_c in range(len(uniq_cells) - 1):
+                lbl_cell = uniq_cells[idx_c]
+                val_cell = uniq_cells[idx_c + 1]
+                lbl_t = _label_type(lbl_cell.text)
+                if not lbl_t:
+                    continue
+                val_text = val_cell.text.strip()
+                if (
+                    not val_text
+                    or val_text.lower() in _EMPTY_MARKERS
+                    or is_token(val_text)
+                    or _is_labelish(val_text)
+                    or val_cell.tables
+                    or not _cell_fits(val_text, lbl_t)
+                ):
+                    continue
+                # 若 PROJECT 单元格已可通过正文预收集核名精准部分脱敏（如“天章华府项目”只脱“天章华府”），交由段落替换统一编号
+                if lbl_t == "PROJECT" and any(st == "PROJECT" for _, _, st in masker.detect(val_text)):
+                    continue
+                kv_handled_tcs.add(id(val_cell._tc))
+                if action == "scan":
+                    res.stats[lbl_t] = res.stats.get(lbl_t, 0) + 1
+                else:
+                    _mask_cell_text(val_cell, lbl_t, masker, res)
+
         for c, cell in enumerate(row.cells):
+            tc_id = id(cell._tc)
+            if tc_id in kv_handled_tcs:
+                continue
             t = header_types[c] if c < len(header_types) else None
             text = cell.text.strip()
             use_cell_rule = r > header_row and bool(t) and text.lower() not in _EMPTY_MARKERS and len(text) >= 2 and not is_token(text)
@@ -396,8 +455,10 @@ def _handle_table(table, masker: Masker, action: str, res: FileResult) -> None:
             else:
                 for p in cell.paragraphs:
                     _handle_paragraph(p, masker, action, res)
-            for inner in cell.tables:
-                _handle_table(inner, masker, action, res)
+            if tc_id not in nested_handled_tcs:
+                nested_handled_tcs.add(tc_id)
+                for inner in cell.tables:
+                    _handle_table(inner, masker, action, res)
 
 
 def _mask_xml_node(node, masker: Masker, action: str, res: FileResult) -> None:
@@ -586,8 +647,8 @@ def _cell_text(cell) -> Optional[str]:
 _CELL_LABELS: Dict[str, str] = {
     "纳税人识别号": "USCC", "统一社会信用代码": "USCC", "税号": "USCC",
     "纳税人名称": "ORG", "单位名称": "ORG", "公司名称": "ORG", "客户名称": "ORG",
-    "项目名称": "PROJECT", "建设项目名称": "PROJECT", "用地项目名称": "PROJECT", "工程名称": "PROJECT",
-    "项目地址": "ADDRESS", "地址": "ADDRESS", "注册地址": "ADDRESS", "项目所在地": "ADDRESS",
+    "项目名称": "PROJECT", "建设项目名称": "PROJECT", "用地项目名称": "PROJECT", "工程名称": "PROJECT", "清算项目名称": "PROJECT",
+    "项目地址": "ADDRESS", "地址": "ADDRESS", "注册地址": "ADDRESS", "项目所在地": "ADDRESS", "纳税人地址": "ADDRESS", "清算项目地址": "ADDRESS",
     "主管税务机关": "TAXORG", "项目所在地主管税务机关": "TAXORG", "税务机关": "TAXORG",
     "投资项目代码": "PROJCODE", "项目代码": "PROJCODE", "项目编码": "PROJCODE",
     "不动产权证号": "PROPERTY", "不动产权证书号": "PROPERTY", "不动产单元号": "PROPERTY",
@@ -597,6 +658,9 @@ _CELL_LABELS: Dict[str, str] = {
     "发票代码": "INVOICECODE", "发票号码": "INVOICENO",
     "开户行": "BANKNAME", "开户银行": "BANKNAME",
     "姓名": "NAME", "联系人": "NAME", "法定代表人": "NAME",
+    "法定代表人（负责人）姓名": "NAME", "法定代表人(负责人)姓名": "NAME", "法定代表人姓名": "NAME",
+    "财务负责人姓名": "NAME", "财务负责人": "NAME",
+    "清算小组组长": "NAME", "清算小组成员": "NAME", "审核小组组长": "NAME", "审核小组成员": "NAME",
     "身份证号": "IDCARD", "身份证号码": "IDCARD",
     "联系电话": "PHONE", "手机号": "PHONE", "电话": "PHONE",
 }
@@ -610,10 +674,14 @@ def _norm_label(text: str) -> str:
 def _label_type(text: str) -> Optional[str]:
     """判断单元格是不是“纯标签格”（整格只有标签，没有值）。"""
     t = _norm_label(text)
-    if not t or ":" in t or "：" in t or len(t) > 14:
+    if not t or ":" in t or "：" in t or len(t) > 16:
         return None
     if t in _CELL_LABELS:
         return _CELL_LABELS[t]
+    if t.endswith(("姓名", "组长", "成员")) and any(
+        k in t for k in ("法定代表人", "负责人", "财务", "清算", "审核", "联系", "经办")
+    ):
+        return "NAME"
     # 兼容 “建筑工程施工许可证编号”“预售许可证编号” 这类长标签
     if "发票" in t or "票据" in t:
         if "代码" in t:
