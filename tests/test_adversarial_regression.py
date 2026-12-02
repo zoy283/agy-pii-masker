@@ -928,18 +928,18 @@ class TestAdversarialRegression(unittest.TestCase):
 
         # 1) Known document term + spaced typography variant + lossless spaced restore
         doc_spaced = (
-            "临 江 锦 城 商 业 中 心 二 期\n"
+            "临 江 星 海 商 业 中 心 二 期\n"
             "拟 稿 人 张三\n"
             "名单：张三 李四 王五\n"
-            "项目全称为临江锦城商业中心二期，现进入审核流程。"
+            "项目全称为临江星海商业中心二期，现进入审核流程。"
         )
         m.preseed_document_terms(doc_spaced)
         try:
             masked_spaced = m.mask_text(doc_spaced).text
         finally:
             m.clear_document_terms()
-        self.assertNotIn("临 江 锦 城 商 业 中 心 二 期", masked_spaced)
-        self.assertNotIn("临江锦城商业中心二期", masked_spaced)
+        self.assertNotIn("临 江 星 海 商 业 中 心 二 期", masked_spaced)
+        self.assertNotIn("临江星海商业中心二期", masked_spaced)
         self.assertIn("拟 稿 人 [[NAME_", masked_spaced)
         # "张三 李四 王五" and exact original spaces on restore must survive untouched
         restored_spaced = m.restore_text(masked_spaced)
@@ -961,8 +961,8 @@ class TestAdversarialRegression(unittest.TestCase):
             src_txt = Path(td) / "alias_doc.txt"
             dst_txt = Path(td) / "alias_doc_masked.txt"
             src_txt.write_text(
-                "本项目为临江锦城商业中心二期。商业中心配套及房地产开发均由浙江华星幕墙装饰有限公司承建。\n"
-                "后文简称临江锦城商业中心、锦城商业中心，以及华星幕墙装饰共同推进。\n"
+                "本项目为临江星海商业中心二期。商业中心配套及房地产开发均由浙江华星幕墙装饰有限公司承建。\n"
+                "后文简称临江星海商业中心、星海商业中心，以及华星幕墙装饰共同推进。\n"
                 "补充说明：华星于本月底提交竣工资料。\n",
                 encoding="utf-8",
             )
@@ -970,7 +970,7 @@ class TestAdversarialRegression(unittest.TestCase):
             process(str(src_txt), str(dst_txt), m3, "mask", res_a)
             out_a = dst_txt.read_text(encoding="utf-8")
 
-        for leaked in ("临江锦城商业中心二期", "临江锦城商业中心", "锦城商业中心", "浙江华星幕墙装饰有限公司", "华星幕墙装饰"):
+        for leaked in ("临江星海商业中心二期", "临江星海商业中心", "星海商业中心", "浙江华星幕墙装饰有限公司", "华星幕墙装饰"):
             self.assertNotIn(leaked, out_a)
         for kept in ("商业中心配套", "房地产开发", "华星于本月底"):
             self.assertIn(kept, out_a)
@@ -989,17 +989,17 @@ class TestAdversarialRegression(unittest.TestCase):
             ("ORG", "派出所"),
             ("ORG", "发改部门"),
             ("ORG", "世家"),
-            ("ORG", "锦 城 商"),
+            ("ORG", "星 海 商"),
             ("PLACE", "业 中 心"),
-            ("PLACE", "临江锦城世"),
-            ("ORG", "临江锦城世家"),
-            ("PLACE", "临江锦城世家"),
-            ("PLACE", "锦城世家"),
+            ("PLACE", "临江星海世"),
+            ("ORG", "临江星海世家"),
+            ("PLACE", "临江星海世家"),
+            ("PLACE", "星海世家"),
             ("ORG", "已脱敏测试公司"),
             ("ORG", "已知短商号"),
         ]
         cleaned = consolidate_ner_alerts(raw_alerts, masked_compacts={"已脱敏测试公司"})
-        self.assertEqual(cleaned, [("ORG", "临江锦城世家"), ("ORG", "已知短商号")])
+        self.assertEqual(cleaned, [("ORG", "临江星海世家"), ("ORG", "已知短商号")])
 
         # 2) Truncated English fragment vs valid full English organization
         bad_txt = "Welcome to Beijing Huayuan Technology Co."
