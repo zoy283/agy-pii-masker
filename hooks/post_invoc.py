@@ -36,7 +36,7 @@ from piimask.session import (
     get_shared_vault_path,
     load_shared_state,
     record_recent_restored,
-    save_shared_state,
+    update_shared_state,
 )
 from piimask.vault import Vault
 
@@ -641,7 +641,7 @@ def process_hook_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not vault_file.is_file():
         return {}
     try:
-        vault = Vault.load(str(vault_file))
+        vault = Vault.load_locked(str(vault_file))
     except Exception:
         return {}
     if not vault.entries and not vault.files:
@@ -693,15 +693,16 @@ def process_hook_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     user_markdown = _build_user_markdown(restored_content, restored_list)
 
-    # 5. 记录已还原 step_index（重新加载最新 state，避免覆盖 record_recent_restored 写入）
+    # 5. 记录已还原 step_index（跨进程事务锁更新，避免覆盖 record_recent_restored 写入）
     if step_index is not None:
-        latest_state = load_shared_state()
-        latest_steps = latest_state.get("restored_steps")
-        if not isinstance(latest_steps, dict):
-            latest_steps = {}
-            latest_state["restored_steps"] = latest_steps
-        latest_steps[conversation_id] = step_index
-        save_shared_state(latest_state)
+        def _record_step(latest_state: Dict[str, Any]) -> None:
+            latest_steps = latest_state.get("restored_steps")
+            if not isinstance(latest_steps, dict):
+                latest_steps = {}
+                latest_state["restored_steps"] = latest_steps
+            latest_steps[conversation_id] = step_index
+
+        update_shared_state(_record_step)
 
     return {
         "injectSteps": [

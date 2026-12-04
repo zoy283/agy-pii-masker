@@ -38,6 +38,7 @@ from piimask.handlers import (
     ALL_EXTS,
     DOCX_EXTS,
     PDF_EXTS,
+    PPTX_EXTS,
     XLSX_EXTS,
     FileResult,
     extract_all_text,
@@ -804,7 +805,7 @@ def _read_masked_resource(name: str) -> str:
         raise FileNotFoundError(f"脱敏副本不存在: {safe_name}")
 
     ext = target.suffix.lower()
-    if ext in DOCX_EXTS or ext in XLSX_EXTS or ext in PDF_EXTS:
+    if ext in DOCX_EXTS or ext in XLSX_EXTS or ext in PPTX_EXTS or ext in PDF_EXTS:
         header = (
             f"# 脱敏安全副本: {safe_name}\n"
             f"# 本地脱敏路径: {str(target).replace(chr(92), '/')}\n"
