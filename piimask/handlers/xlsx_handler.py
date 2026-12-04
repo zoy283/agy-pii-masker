@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+import zipfile
 from typing import Dict, List, Optional, Sequence, Tuple
+from xml.etree import ElementTree as ET
 
 from ..engine import Masker
 from ..rules import is_token
@@ -26,6 +28,110 @@ from .common import (
 
 _XLSX_INVALID_SHEET_RE = re.compile(r"[:\\/?*\[\]]")
 _FORMULA_STR_RE = re.compile(r'"([^"\r\n]{2,})"')
+_FULLWIDTH_TOKEN_RE = re.compile(r"【[A-Za-z][A-Za-z0-9]{0,15}[_\-]\d{1,6}】")
+_SAFE_UNQUOTED_SHEET_RE = re.compile(r"^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]*$")
+_CELL_REF_LIKE_RE = re.compile(r"^(?:[A-Za-z]{1,3}\d+|[Rr]\d*[Cc]\d*)$")
+_FORMULA_STR_LITERAL_PAT = r'"(?:""|[^"])*"'
+_FORMULA_QUOTED_SHEET_PAT = r"'(?P<q>(?:''|[^'])+)'!"
+
+
+def _flush_whitelisted(masker: Masker, res: FileResult) -> None:
+    if masker.whitelisted_hits:
+        res.whitelisted.extend(masker.whitelisted_hits)
+        masker.whitelisted_hits = []
+
+
+def _truncate_preserving_tokens(text: str, max_len: int) -> str:
+    """按上限长度截断文本，同时避免把全角占位符 【TYPE_N】 拦腰截断。"""
+    if max_len <= 0:
+        return ""
+    if len(text) <= max_len:
+        return text
+    segments: List[Tuple[bool, str]] = []
+    pos = 0
+    for m in _FULLWIDTH_TOKEN_RE.finditer(text):
+        if m.start() > pos:
+            segments.append((False, text[pos : m.start()]))
+        segments.append((True, m.group(0)))
+        pos = m.end()
+    if pos < len(text):
+        segments.append((False, text[pos:]))
+
+    tok_len = sum(len(seg) for is_tok, seg in segments if is_tok)
+    if tok_len <= max_len:
+        budget = max_len - tok_len
+        out: List[str] = []
+        for is_tok, seg in segments:
+            if is_tok:
+                out.append(seg)
+            elif budget > 0:
+                take = seg[:budget]
+                out.append(take)
+                budget -= len(take)
+        return "".join(out)
+
+    out_tok: List[str] = []
+    used = 0
+    for is_tok, seg in segments:
+        if is_tok and used + len(seg) <= max_len:
+            out_tok.append(seg)
+            used += len(seg)
+    if out_tok:
+        return "".join(out_tok)
+    return text[:max_len]
+
+
+def _format_sheet_ref(title: str) -> str:
+    if _SAFE_UNQUOTED_SHEET_RE.fullmatch(title) and not _CELL_REF_LIKE_RE.fullmatch(title):
+        return title
+    return "'" + title.replace("'", "''") + "'"
+
+
+def _rewrite_formula_sheet_refs(formula: str, rename_map: Dict[str, str]) -> str:
+    """将公式/命名区域中指向已改名工作表的跨表引用同步改写，避开字符串字面量。"""
+    if not formula or not rename_map:
+        return formula
+    alts = "|".join(re.escape(k) for k in sorted(rename_map, key=len, reverse=True))
+    unquoted_pat = rf"(?<![A-Za-z0-9_\u4e00-\u9fff'\]])(?P<u>{alts})!"
+    rx = re.compile(f"{_FORMULA_STR_LITERAL_PAT}|{_FORMULA_QUOTED_SHEET_PAT}|{unquoted_pat}")
+
+    def _repl(m: re.Match[str]) -> str:
+        q = m.group("q")
+        if q is not None:
+            old = q.replace("''", "'")
+            if old in rename_map:
+                return f"{_format_sheet_ref(rename_map[old])}!"
+            return m.group(0)
+        u = m.group("u")
+        if u is not None and u in rename_map:
+            return f"{_format_sheet_ref(rename_map[u])}!"
+        return m.group(0)
+
+    return rx.sub(_repl, formula)
+
+
+def _apply_sheet_renames_to_workbook(wb, rename_map: Dict[str, str]) -> None:
+    if not rename_map:
+        return
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                val = cell.value
+                if isinstance(val, str) and val.startswith("="):
+                    new_val = _rewrite_formula_sheet_refs(val, rename_map)
+                    if new_val != val:
+                        cell.value = new_val
+    try:
+        dnames = getattr(wb, "defined_names", None)
+        items = list(dnames.values()) if hasattr(dnames, "values") else list(dnames or ())
+        for dn in items:
+            attr = getattr(dn, "attr_text", None)
+            if isinstance(attr, str) and attr:
+                new_attr = _rewrite_formula_sheet_refs(attr, rename_map)
+                if new_attr != attr:
+                    dn.attr_text = new_attr
+    except Exception:
+        pass
 
 
 def _xlsx_header(ws) -> Tuple[int, Dict[int, str]]:
@@ -148,20 +254,20 @@ def _is_safe_numeric_cell(cell, type_hint: Optional[str]) -> bool:
 
 
 def _safe_xlsx_sheet_title(candidate: str, existing_titles: set[str], current_title: str) -> str:
-    """将工作表名转换为 Excel 合法名称（[[X]] -> 【X】、去非法字符、限 31 字符、防重名）。"""
+    """将工作表名转换为 Excel 合法名称（[[X]] -> 【X】、去非法字符、限 31 字符且不截断占位符、防重名）。"""
     safe = str(candidate or "").replace("[[", "【").replace("]]", "】")
     safe = _XLSX_INVALID_SHEET_RE.sub("_", safe).strip("'")
     if not safe:
         safe = "Sheet"
-    safe = safe[:31]
+    safe = _truncate_preserving_tokens(safe, 31).strip("'") or "Sheet"
     others = {t for t in existing_titles if t != current_title}
     if safe not in others:
         return safe
     idx = 2
     while True:
         suffix = f"_{idx}"
-        cand = safe[: max(1, 31 - len(suffix))] + suffix
-        if cand not in others:
+        cand = (_truncate_preserving_tokens(safe, max(1, 31 - len(suffix))) + suffix).strip("'")
+        if cand and cand not in others:
             return cand
         idx += 1
 
@@ -176,6 +282,7 @@ def _handle_xlsx_comment(cell, masker: Masker, action: str, res: FileResult) -> 
             _scan_text(ctext, masker, res)
         elif action == "mask":
             masked = masker.mask_text(ctext, res.stats).text
+            _flush_whitelisted(masker, res)
             if masked != ctext:
                 comment.text = masked
                 _audit(masked, masker, res)
@@ -191,6 +298,7 @@ def _handle_xlsx_comment(cell, masker: Masker, action: str, res: FileResult) -> 
         elif action == "mask":
             if sauthor.strip().lower() not in _GENERIC_AUTHORS and not is_token(sauthor.strip()):
                 masked_a = masker.mask_cell(sauthor, "NAME", res.stats).text
+                _flush_whitelisted(masker, res)
                 if masked_a != sauthor:
                     comment.author = masked_a
         elif masker.needs_restore(sauthor):
@@ -213,6 +321,7 @@ def _handle_xlsx_headers_footers(ws, masker: Masker, action: str, res: FileResul
                 _scan_text(text, masker, res)
             elif action == "mask":
                 masked = masker.mask_text(text, res.stats).text
+                _flush_whitelisted(masker, res)
                 if masked != text:
                     part.text = masked
                     _audit(masked, masker, res)
@@ -241,14 +350,20 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
 
     if action == "restore":
         existing_titles = {ws.title for ws in wb.worksheets}
+        rename_map: Dict[str, str] = {}
         for ws in wb.worksheets:
             if masker.needs_restore(ws.title):
-                restored_title = masker.restore_text(ws.title)
-                if restored_title != ws.title:
-                    new_title = _safe_xlsx_sheet_title(restored_title, existing_titles, ws.title)
-                    existing_titles.discard(ws.title)
+                old_title = ws.title
+                restored_title = masker.restore_text(old_title)
+                if restored_title != old_title:
+                    new_title = _safe_xlsx_sheet_title(restored_title, existing_titles, old_title)
+                    existing_titles.discard(old_title)
                     ws.title = new_title
                     existing_titles.add(new_title)
+                    if new_title != old_title:
+                        rename_map[old_title] = new_title
+        _apply_sheet_renames_to_workbook(wb, rename_map)
+        for ws in wb.worksheets:
             for row in ws.iter_rows():
                 for cell in row:
                     _handle_xlsx_comment(cell, masker, action, res)
@@ -270,16 +385,21 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
         try:
             with scope_cm:
                 existing_titles = {ws.title for ws in wb.worksheets}
+                rename_map = {}
                 for ws in wb.worksheets:
                     if action == "scan":
                         _scan_text(ws.title, masker, res)
                     else:
-                        masked_title = masker.mask_text(ws.title, res.stats).text
-                        if masked_title != ws.title:
-                            new_title = _safe_xlsx_sheet_title(masked_title, existing_titles, ws.title)
-                            existing_titles.discard(ws.title)
+                        old_title = ws.title
+                        masked_title = masker.mask_text(old_title, res.stats).text
+                        _flush_whitelisted(masker, res)
+                        if masked_title != old_title:
+                            new_title = _safe_xlsx_sheet_title(masked_title, existing_titles, old_title)
+                            existing_titles.discard(old_title)
                             ws.title = new_title
                             existing_titles.add(new_title)
+                            if new_title != old_title:
+                                rename_map[old_title] = new_title
                     _handle_xlsx_headers_footers(ws, masker, action, res)
 
                     header_row, col_types = _xlsx_header(ws)
@@ -292,6 +412,9 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
                             val = _cell_text(ws.cell(rr, cc))
                             if val:
                                 masker.register_document_term(val, pt)
+
+                if action == "mask" and rename_map:
+                    _apply_sheet_renames_to_workbook(wb, rename_map)
 
                 for ws, header_row, col_types, data_start, plan in sheet_plans:
                     for row in ws.iter_rows():
@@ -321,6 +444,7 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
                                     res.stats[t] = res.stats.get(t, 0) + 1
                                 else:
                                     cell.value = masker.mask_cell(as_text, t, res.stats).text
+                                    _flush_whitelisted(masker, res)
                             else:
                                 if isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
                                     fval = float(cell.value)
@@ -413,9 +537,54 @@ def extract_xlsx_text(path: str) -> str:
     wb = load_workbook(path, read_only=True, data_only=False)
     chunks: List[str] = []
     for ws in wb.worksheets:
+        if ws.title:
+            chunks.append(str(ws.title))
         for row in ws.iter_rows(values_only=True):
             for v in row:
                 if v is not None:
                     chunks.append(str(v))
     wb.close()
+
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            for name in sorted(zf.namelist()):
+                low = name.lower()
+                if re.fullmatch(r"xl/(?:comments/comment|comments)\d*\.xml", low):
+                    try:
+                        root = ET.fromstring(zf.read(name))
+                        for el in root.iter():
+                            tag = el.tag.rsplit("}", 1)[-1]
+                            if tag == "author" and el.text and el.text.strip():
+                                chunks.append(el.text.strip())
+                            elif tag == "comment":
+                                c_parts = [
+                                    t_el.text
+                                    for t_el in el.iter()
+                                    if t_el.tag.rsplit("}", 1)[-1] == "t" and t_el.text
+                                ]
+                                joined = "".join(c_parts)
+                                if joined:
+                                    chunks.append(joined)
+                    except Exception:
+                        pass
+                elif re.fullmatch(r"xl/worksheets/sheet\d+\.xml", low):
+                    raw = zf.read(name)
+                    if b"headerFooter" not in raw:
+                        continue
+                    try:
+                        root = ET.fromstring(raw)
+                        for el in root.iter():
+                            if el.tag.rsplit("}", 1)[-1] in (
+                                "oddHeader",
+                                "oddFooter",
+                                "evenHeader",
+                                "evenFooter",
+                                "firstHeader",
+                                "firstFooter",
+                            ) and el.text:
+                                chunks.append(el.text)
+                    except Exception:
+                        pass
+    except Exception:
+        pass
     return "\n".join(chunks)

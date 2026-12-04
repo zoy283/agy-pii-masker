@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,176 @@ def _try_ooxml_fast_path(src: Path, target_ext: str, dst: Path) -> bool:
             if marker in zf.namelist():
                 shutil.copy2(src, dst)
                 return dst.is_file() and dst.stat().st_size > 0
+    except Exception:
+        return False
+    return False
+
+
+def _is_encrypted_ole_office(src: Path, ext: str) -> bool:
+    """纯标准库预检 OLE2 复合文档是否受密码加密保护，避免 COM/Office 挂起阻塞。"""
+    try:
+        data = src.read_bytes()
+    except OSError:
+        return False
+    if len(data) < 512 or data[:8] != b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        return False
+
+    try:
+        sector_shift, mini_shift = struct.unpack_from("<HH", data, 30)
+        if sector_shift not in (9, 12) or mini_shift < 4 or mini_shift > sector_shift:
+            return False
+        sec_size = 1 << sector_shift
+        mini_sec_size = 1 << mini_shift
+        if len(data) < sec_size:
+            return False
+
+        first_dir_sec = struct.unpack_from("<I", data, 48)[0]
+        mini_cutoff = struct.unpack_from("<I", data, 56)[0]
+        first_minifat_sec, num_minifat_sec = struct.unpack_from("<II", data, 60)
+        first_difat_sec, num_difat_sec = struct.unpack_from("<II", data, 68)
+        MAXREGSECT = 0xFFFFFFFA
+        ENDOFCHAIN = 0xFFFFFFFE
+
+        def _sec_slice(sid: int) -> Optional[bytes]:
+            if sid > MAXREGSECT:
+                return None
+            off = (sid + 1) * sec_size
+            if off < 0 or off + sec_size > len(data):
+                return None
+            return data[off : off + sec_size]
+
+        fat_sids: list[int] = [
+            s for s in struct.unpack_from("<109I", data, 76) if s <= MAXREGSECT
+        ]
+        difat_sec = first_difat_sec
+        seen_difat: set[int] = set()
+        for _ in range(min(num_difat_sec, 64)):
+            if difat_sec > MAXREGSECT or difat_sec in seen_difat:
+                break
+            seen_difat.add(difat_sec)
+            sec = _sec_slice(difat_sec)
+            if sec is None:
+                break
+            n_entries = (sec_size // 4) - 1
+            vals = struct.unpack_from(f"<{n_entries + 1}I", sec, 0)
+            fat_sids.extend(s for s in vals[:n_entries] if s <= MAXREGSECT)
+            difat_sec = vals[n_entries]
+
+        fat: list[int] = []
+        per_sec = sec_size // 4
+        for fsid in fat_sids[:2048]:
+            sec = _sec_slice(fsid)
+            if sec is None:
+                break
+            fat.extend(struct.unpack_from(f"<{per_sec}I", sec, 0))
+
+        def _read_fat_stream(start_sid: int, limit_bytes: int) -> bytes:
+            out = bytearray()
+            sid = start_sid
+            seen: set[int] = set()
+            while sid <= MAXREGSECT and sid != ENDOFCHAIN and sid not in seen and len(out) < limit_bytes:
+                seen.add(sid)
+                sec = _sec_slice(sid)
+                if sec is None:
+                    break
+                need = limit_bytes - len(out)
+                out.extend(sec[:need])
+                if sid >= len(fat):
+                    break
+                sid = fat[sid]
+            return bytes(out)
+
+        dir_bytes = _read_fat_stream(first_dir_sec, 256 * 1024)
+        if len(dir_bytes) < 128:
+            return False
+
+        root_start = ENDOFCHAIN
+        root_size = 0
+        streams: dict[str, tuple[int, int]] = {}
+        for off in range(0, len(dir_bytes) - 127, 128):
+            entry = dir_bytes[off : off + 128]
+            name_len = struct.unpack_from("<H", entry, 64)[0]
+            obj_type = entry[66]
+            if obj_type == 0 or name_len < 2:
+                continue
+            raw_name = entry[: max(0, min(64, name_len - 2))]
+            try:
+                name = raw_name.decode("utf-16-le", errors="ignore").rstrip("\x00").strip().lower()
+            except Exception:
+                continue
+            start_sec = struct.unpack_from("<I", entry, 116)[0]
+            stream_size = (
+                struct.unpack_from("<Q", entry, 120)[0]
+                if sector_shift == 12
+                else struct.unpack_from("<I", entry, 120)[0]
+            )
+            if name in ("encryptedpackage", "encryptioninfo"):
+                return True
+            if obj_type == 5:
+                root_start = start_sec
+                root_size = stream_size
+            elif obj_type == 2 and name:
+                streams[name] = (start_sec, stream_size)
+
+        minifat: list[int] = []
+        root_mini_data = b""
+        if root_start <= MAXREGSECT and root_size > 0 and first_minifat_sec <= MAXREGSECT:
+            mf_bytes = _read_fat_stream(first_minifat_sec, max(sec_size, num_minifat_sec * sec_size))
+            if mf_bytes:
+                minifat = list(struct.unpack_from(f"<{len(mf_bytes) // 4}I", mf_bytes, 0))
+                root_mini_data = _read_fat_stream(root_start, min(root_size, 1024 * 1024))
+
+        def _read_entry_prefix(name: str, limit: int = 4096) -> bytes:
+            info = streams.get(name)
+            if not info:
+                return b""
+            s_sec, s_len = info
+            want = min(max(0, s_len), limit)
+            if want == 0:
+                return b""
+            if s_len < mini_cutoff and minifat and root_mini_data:
+                out = bytearray()
+                sid = s_sec
+                seen: set[int] = set()
+                while sid <= MAXREGSECT and sid != ENDOFCHAIN and sid not in seen and len(out) < want:
+                    seen.add(sid)
+                    m_off = sid * mini_sec_size
+                    if m_off < 0 or m_off + mini_sec_size > len(root_mini_data):
+                        break
+                    out.extend(root_mini_data[m_off : m_off + min(mini_sec_size, want - len(out))])
+                    if sid >= len(minifat):
+                        break
+                    sid = minifat[sid]
+                return bytes(out)
+            return _read_fat_stream(s_sec, want)
+
+        low_ext = ext.lower()
+        if low_ext in (".ppt", ".dps"):
+            cu = _read_entry_prefix("current user", 64)
+            if len(cu) >= 16:
+                rec_type = struct.unpack_from("<H", cu, 2)[0]
+                header_token = struct.unpack_from("<I", cu, 12)[0]
+                if rec_type == 0x0FF6 and header_token == 0xF3D1C4DF:
+                    return True
+        if low_ext in (".doc", ".wps"):
+            wd = _read_entry_prefix("worddocument", 64)
+            if len(wd) >= 12:
+                w_ident = struct.unpack_from("<H", wd, 0)[0]
+                flags = struct.unpack_from("<H", wd, 10)[0]
+                if w_ident == 0xA5EC and (flags & 0x0100):
+                    return True
+        if low_ext in (".xls", ".et"):
+            wb_bytes = _read_entry_prefix("workbook", 4096) or _read_entry_prefix("book", 4096)
+            off = 0
+            for _ in range(32):
+                if off + 4 > len(wb_bytes):
+                    break
+                rec_type, rec_len = struct.unpack_from("<HH", wb_bytes, off)
+                if rec_type == 0x002F:  # BIFF FILEPASS
+                    return True
+                if rec_type == 0x000A:  # BIFF EOF
+                    break
+                off += 4 + rec_len
     except Exception:
         return False
     return False
@@ -333,6 +504,13 @@ def convert_legacy_office(src_path: str | Path, out_dir: str | Path) -> Path:
     # 1. 快路径：检测新版 OOXML ZIP 壳
     if _try_ooxml_fast_path(src, target_ext, dst):
         return dst
+
+    # 1.5 快速识别加密 OLE2 文档（防弹出密码框长时间阻塞 COM）
+    if _is_encrypted_ole_office(src, ext):
+        raise RuntimeError(
+            f"无法自动转换 {ext} 格式：检测到文件已加密受密码保护，"
+            f"请先在 WPS/Office 中解密并另存为 {target_ext} 后再导入。"
+        )
 
     # 2. Windows: WPS COM -> Microsoft Office COM
     if sys.platform == "win32" and _try_windows_com(src, target_ext, dst):

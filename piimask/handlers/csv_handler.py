@@ -85,6 +85,7 @@ def process_csv(src: str, dst: str, masker: Masker, action: str, res: FileResult
             csv.writer(buf, dialect=dialect, lineterminator=lineterm).writerows(rows)
             out = buf.getvalue()
             _audit(out, masker, res)
+            _finalize_ner_alerts(res, masker)
     else:
         for row in rows:
             for c, cell in enumerate(row):

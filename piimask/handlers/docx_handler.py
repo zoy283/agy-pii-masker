@@ -201,6 +201,18 @@ def _handle_table(table, masker: Masker, action: str, res: FileResult) -> None:
                 _handle_table(inner, masker, action, res)
 
 
+_XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+
+
+def _preserve_xml_space(node: Any) -> None:
+    txt = getattr(node, "text", None)
+    if isinstance(txt, str) and txt and (txt[0].isspace() or txt[-1].isspace()):
+        try:
+            node.set(_XML_SPACE, "preserve")
+        except Exception:
+            pass
+
+
 def _mask_xml_node(node, masker: Masker, action: str, res: FileResult) -> None:
     text = node.text
     if not text:
@@ -212,9 +224,13 @@ def _mask_xml_node(node, masker: Masker, action: str, res: FileResult) -> None:
         new = masker.mask_text(text, res.stats).text
         if new != text:
             node.text = new
+            _preserve_xml_space(node)
             _audit(new, masker, res)
     elif masker.needs_restore(text):
-        node.text = masker.restore_text(text)
+        new_text = masker.restore_text(text)
+        if new_text != text:
+            node.text = new_text
+            _preserve_xml_space(node)
 
 
 def _handle_xml_text_nodes(nodes: Sequence[Any], masker: Masker, action: str, res: FileResult) -> bool:
@@ -236,6 +252,8 @@ def _handle_xml_text_nodes(nodes: Sequence[Any], masker: Masker, action: str, re
             return False
         edits = [(s, e, masker.token_for(full[s:e], t, res.stats)) for s, e, t in spans]
         _run_spans(text_nodes, edits)
+        for nd in text_nodes:
+            _preserve_xml_space(nd)
         _audit("".join(nd.text or "" for nd in text_nodes), masker, res)
         return True
     if not masker.needs_restore(full):
@@ -249,11 +267,14 @@ def _handle_xml_text_nodes(nodes: Sequence[Any], masker: Masker, action: str, re
         if not edits:
             return False
         _run_spans(text_nodes, edits)
+        for nd in text_nodes:
+            _preserve_xml_space(nd)
         return True
     restored = masker.restore_text(full)
     if restored == full:
         return False
     text_nodes[0].text = restored
+    _preserve_xml_space(text_nodes[0])
     for nd in text_nodes[1:]:
         nd.text = ""
     return True
@@ -473,13 +494,90 @@ def extract_docx_text(path: str) -> str:
     try:
         from docx.oxml.ns import qn
 
+        w_p = qn("w:p")
+        w_t = qn("w:t")
+        w_del = qn("w:del")
+        w_del_text = qn("w:delText")
+        w_ins = qn("w:ins")
+        w_txbx = qn("w:txbxContent")
+
         for part in doc.part.package.iter_parts():
             element = getattr(part, "element", None)
             if element is None:
                 continue
-            for node in element.iter(qn("w:delText")):
-                if node.text:
+            seen_ids: set[int] = set()
+
+            for del_el in element.iter(w_del):
+                nodes = [nd for nd in del_el.iter(w_del_text) if nd.text and id(nd) not in seen_ids]
+                for nd in nodes:
+                    seen_ids.add(id(nd))
+                joined = "".join(nd.text or "" for nd in nodes)
+                if joined:
+                    chunks.append(joined)
+            for node in element.iter(w_del_text):
+                if node.text and id(node) not in seen_ids:
+                    seen_ids.add(id(node))
                     chunks.append(node.text)
+
+            for box in element.iter(w_txbx):
+                for p_el in box.iter(w_p):
+                    nodes = [nd for nd in p_el.iter(w_t) if nd.text and id(nd) not in seen_ids]
+                    for nd in nodes:
+                        seen_ids.add(id(nd))
+                    joined = "".join(nd.text or "" for nd in nodes)
+                    if joined:
+                        chunks.append(joined)
+                for node in box.iter(w_t):
+                    if node.text and id(node) not in seen_ids:
+                        seen_ids.add(id(node))
+                        chunks.append(node.text)
+
+            for ins in element.iter(w_ins):
+                nodes = [nd for nd in ins.iter(w_t) if nd.text and id(nd) not in seen_ids]
+                for nd in nodes:
+                    seen_ids.add(id(nd))
+                joined = "".join(nd.text or "" for nd in nodes)
+                if joined:
+                    chunks.append(joined)
+
+        try:
+            for comment in doc.comments:
+                for p in getattr(comment, "paragraphs", []):
+                    txt = "".join(r.text for r in p.runs)
+                    if txt:
+                        chunks.append(txt)
+        except Exception:
+            pass
+
+        try:
+            from lxml import etree
+        except Exception:
+            etree = None
+        if etree is not None:
+            for part in doc.part.package.iter_parts():
+                name = str(part.partname)
+                if not (name.endswith("footnotes.xml") or name.endswith("endnotes.xml")):
+                    continue
+                try:
+                    root = etree.fromstring(part.blob)
+                except Exception:
+                    continue
+                seen_fn_ids: set[int] = set()
+                for p_el in root.iter(w_p):
+                    nodes = [nd for nd in p_el.iter(w_t) if nd.text and id(nd) not in seen_fn_ids]
+                    for nd in nodes:
+                        seen_fn_ids.add(id(nd))
+                    joined = "".join(nd.text or "" for nd in nodes)
+                    if joined:
+                        chunks.append(joined)
+                for node in root.iter(w_t):
+                    if node.text and id(node) not in seen_fn_ids:
+                        seen_fn_ids.add(id(node))
+                        chunks.append(node.text)
+                for node in root.iter(w_del_text):
+                    if node.text and id(node) not in seen_fn_ids:
+                        seen_fn_ids.add(id(node))
+                        chunks.append(node.text)
     except Exception:
         pass
     return "\n".join(chunks)
