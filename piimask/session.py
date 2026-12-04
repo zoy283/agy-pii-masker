@@ -332,11 +332,15 @@ def cleanup_stale_data(
         except Exception:
             pass
 
-    # 2. 同步剔除 state.json["attached_files"] 中已失效的条目
-    if stats["masked_removed"] > 0:
-        try:
-            def _prune_attached(state: Dict[str, Any]) -> None:
-                attached = state.get("attached_files")
+    # 2. 同步清理 state.json 中已失效的 attached_files / file_meta，并截断过长的 restored_steps
+    try:
+        state_path = get_shared_state_path(data_dir)
+        if state_path.is_file():
+            with file_lock(state_path):
+                cur_state = load_shared_state(data_dir)
+                changed = False
+
+                attached = cur_state.get("attached_files")
                 if isinstance(attached, list) and attached:
                     kept = [
                         it for it in attached
@@ -345,19 +349,29 @@ def cleanup_stale_data(
                         or os.path.isfile(str(it["maskedPath"]))
                     ]
                     if len(kept) != len(attached):
-                        state["attached_files"] = kept
+                        cur_state["attached_files"] = kept
+                        changed = True
 
-            state_path = get_shared_state_path(data_dir)
-            if state_path.is_file():
-                with file_lock(state_path):
-                    cur_state = load_shared_state(data_dir)
-                    before = len(cur_state.get("attached_files") or [])
-                    _prune_attached(cur_state)
-                    after = len(cur_state.get("attached_files") or [])
-                    if after != before:
-                        save_shared_state(cur_state, data_dir=data_dir)
-        except Exception:
-            pass
+                file_meta = cur_state.get("file_meta")
+                if isinstance(file_meta, dict) and file_meta:
+                    kept_meta = {
+                        k: v for k, v in file_meta.items()
+                        if isinstance(v, dict)
+                        and (not v.get("maskedPath") or os.path.isfile(str(v["maskedPath"])))
+                    }
+                    if len(kept_meta) != len(file_meta):
+                        cur_state["file_meta"] = kept_meta
+                        changed = True
+
+                restored_steps = cur_state.get("restored_steps")
+                if isinstance(restored_steps, dict) and len(restored_steps) > 200:
+                    cur_state["restored_steps"] = dict(list(restored_steps.items())[-200:])
+                    changed = True
+
+                if changed:
+                    save_shared_state(cur_state, data_dir=data_dir)
+    except Exception:
+        pass
 
     # 3. 淘汰 vault.json 中长期未使用的陈旧条目
     if v_days > 0:

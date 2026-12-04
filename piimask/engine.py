@@ -1039,6 +1039,16 @@ class Masker:
     def has_tokens(self, text: str) -> bool:
         return TOKEN_RE.search(text) is not None or TOKEN_SINGLE_RE.search(text) is not None
 
+    def needs_restore(self, text: str) -> bool:
+        if not text:
+            return False
+        if self.has_tokens(text):
+            return True
+        return bool(
+            hasattr(self.vault, "contains_masked_filename")
+            and self.vault.contains_masked_filename(text)
+        )
+
     def iter_tokens(self, text: str):
         return iter_tokens(text)
 

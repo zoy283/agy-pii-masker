@@ -363,7 +363,7 @@ def process_csv(src: str, dst: str, masker: Masker, action: str, res: FileResult
     else:
         for row in rows:
             for c, cell in enumerate(row):
-                if cell and masker.has_tokens(cell):
+                if cell and masker.needs_restore(cell):
                     row[c] = masker.restore_text(cell)
         buf = io.StringIO(newline="")
         csv.writer(buf, dialect=dialect, lineterminator=lineterm).writerows(rows)
@@ -445,10 +445,21 @@ def _handle_paragraph(p, masker: Masker, action: str, res: FileResult) -> None:
         _run_spans(p.runs, edits)
         _audit("".join(r.text for r in p.runs), masker, res)
     else:
-        if not masker.has_tokens(full):
+        if not masker.needs_restore(full):
             return
-        edits = [(m.start(), m.end(), masker.restore_text(m.group(0))) for m in masker.iter_tokens(full)]
-        _run_spans(p.runs, edits)
+        has_fname = (
+            hasattr(masker.vault, "contains_masked_filename")
+            and masker.vault.contains_masked_filename(full)
+        )
+        if not has_fname:
+            edits = [(m.start(), m.end(), masker.restore_text(m.group(0))) for m in masker.iter_tokens(full)]
+            _run_spans(p.runs, edits)
+        else:
+            restored = masker.restore_text(full)
+            if restored != full and p.runs:
+                p.runs[0].text = restored
+                for r in p.runs[1:]:
+                    r.text = ""
 
 
 def _mask_cell_text(cell, type_: str, masker: Masker, res: FileResult) -> None:
@@ -569,7 +580,7 @@ def _mask_xml_node(node, masker: Masker, action: str, res: FileResult) -> None:
         if new != text:
             node.text = new
             _audit(new, masker, res)
-    elif masker.has_tokens(text):
+    elif masker.needs_restore(text):
         node.text = masker.restore_text(text)
 
 
@@ -1013,7 +1024,7 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
             for row in ws.iter_rows():
                 for cell in row:
                     as_text = _cell_text(cell)
-                    if as_text and masker.has_tokens(as_text):
+                    if as_text and masker.needs_restore(as_text):
                         cell.value = masker.restore_text(as_text)
     else:
         img_count = _count_zip_media_images(src, "xl/media/")
