@@ -303,6 +303,73 @@ def _iter_markdown_links(text: str) -> List[Tuple[int, int, str, str, str]]:
 # ---------------------------------------------------------------------------
 
 
+def _parse_jsonl_lines(raw_lines: List[bytes]) -> List[Dict[str, Any]]:
+    steps: List[Dict[str, Any]] = []
+    for raw_line in raw_lines:
+        line = raw_line.decode("utf-8", errors="replace").strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                steps.append(obj)
+        except Exception:
+            continue
+    return steps
+
+
+def _load_last_turn_steps(transcript_path_raw: str, chunk_size: int = 65536) -> List[Dict[str, Any]]:
+    """从 transcript_full.jsonl 末尾逆向分块读取，仅解析最后一个 USER_INPUT 之后的本轮步骤。"""
+    if not transcript_path_raw:
+        return []
+    t_path = Path(transcript_path_raw)
+    full_path = t_path.with_name("transcript_full.jsonl")
+    chosen = full_path if full_path.is_file() else t_path
+    if not chosen.is_file():
+        return []
+
+    step_sz = max(1024, int(chunk_size))
+    tail_steps: List[Dict[str, Any]] = []
+    pending = b""
+
+    try:
+        with open(chosen, "rb") as fh:
+            pos = fh.seek(0, os.SEEK_END)
+            while pos > 0:
+                read_len = min(step_sz, pos)
+                pos -= read_len
+                fh.seek(pos, os.SEEK_SET)
+                data = fh.read(read_len) + pending
+
+                if pos > 0:
+                    first_nl = data.find(b"\n")
+                    if first_nl == -1:
+                        pending = data
+                        continue
+                    pending = data[:first_nl]
+                    block = data[first_nl + 1 :]
+                else:
+                    pending = b""
+                    block = data
+
+                block_steps = _parse_jsonl_lines(block.splitlines())
+                for idx in range(len(block_steps) - 1, -1, -1):
+                    if block_steps[idx].get("type") == "USER_INPUT":
+                        return block_steps[idx + 1 :] + tail_steps
+                tail_steps = block_steps + tail_steps
+    except Exception:
+        return _slice_current_turn(_load_transcript_steps(transcript_path_raw))
+
+    if pending:
+        head_steps = _parse_jsonl_lines([pending])
+        for idx in range(len(head_steps) - 1, -1, -1):
+            if head_steps[idx].get("type") == "USER_INPUT":
+                return head_steps[idx + 1 :] + tail_steps
+        tail_steps = head_steps + tail_steps
+
+    return tail_steps
+
+
 def _load_transcript_steps(transcript_path_raw: str) -> List[Dict[str, Any]]:
     """优先读取同目录 transcript_full.jsonl，不存在时回退 transcriptPath。"""
     if not transcript_path_raw:
@@ -647,11 +714,10 @@ def process_hook_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not vault.entries and not vault.files:
         return {}
 
-    # 2. 读取完整 transcript 并切片当前 turn
-    steps = _load_transcript_steps(transcript_path_raw)
-    if not steps:
+    # 2. 从末尾逆向读取 transcript，仅解析当前 turn（最后一个 USER_INPUT 之后）
+    turn_steps = _load_last_turn_steps(transcript_path_raw)
+    if not turn_steps:
         return {}
-    turn_steps = _slice_current_turn(steps)
 
     last_planner: Optional[Dict[str, Any]] = None
     for step in reversed(turn_steps):

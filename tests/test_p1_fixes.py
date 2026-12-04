@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -22,6 +23,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.comments import Comment
 from pptx import Presentation
 
+from hooks import post_invoc
 from piimask import mcp_server
 from piimask.blacklist import load_blacklist
 from piimask.engine import Masker
@@ -213,6 +215,41 @@ class TestP1Fixes(unittest.TestCase):
         self.assertIn("13811112222", r_text)
         self.assertIn("欧阳测试", r_text)
         self.assertIn("杭州明珠置业有限公司", r_text)
+
+    # ------------------------------------------------------------------
+    # P1-3: PostInvocation 逆向分块读取大 transcript_full.jsonl
+    # ------------------------------------------------------------------
+    def test_p1_3_post_invoc_backwards_transcript_reader(self) -> None:
+        t_full = self.base / "transcript_full.jsonl"
+        t_compact = self.base / "transcript.jsonl"
+        t_compact.write_text("", encoding="utf-8")
+
+        filler = "历史对话填充内容_" * 40
+        with open(t_full, "w", encoding="utf-8") as fh:
+            for i in range(1500):
+                fh.write(json.dumps({"type": "USER_INPUT", "step_index": i * 2, "content": f"q{i}"}) + "\n")
+                fh.write(json.dumps({"type": "PLANNER_RESPONSE", "step_index": i * 2 + 1, "content": filler}) + "\n")
+            fh.write(json.dumps({"type": "USER_INPUT", "step_index": 9000, "content": "final"}) + "\n")
+            fh.write(
+                json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "step_index": 9001,
+                        "content": "这是最后一轮 [[NAME_1]] 回复。",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+
+        t0 = time.perf_counter()
+        turn_steps = post_invoc._load_last_turn_steps(str(t_compact), chunk_size=4096)
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+
+        self.assertEqual(len(turn_steps), 1)
+        self.assertEqual(turn_steps[0]["step_index"], 9001)
+        self.assertIn("[[NAME_1]]", turn_steps[0]["content"])
+        self.assertLess(elapsed_ms, 500.0)
 
 
 if __name__ == "__main__":
