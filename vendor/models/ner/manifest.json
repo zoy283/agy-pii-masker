@@ -1,0 +1,18 @@
+{
+  "model": "roberta-cluener2020-int8",
+  "architecture": "BertForTokenClassification 12L/768H",
+  "files": {
+    "model_quantized.onnx": {
+      "bytes": 102458627,
+      "sha256": "a6606dcc53bbec754287c4d3588e69f8b8644928a1dbb852a0dea04014154ff1"
+    },
+    "vocab.txt": {
+      "bytes": 130662,
+      "sha256": "0fd256f289799846e9614cf4445fec98c2186feb09a7f9b2d2e787dd0708560b"
+    },
+    "config.json": {
+      "bytes": 2163,
+      "sha256": "8d0053448a43c447c34769570e7eb9cf64407b7cff5d0b1f5b69c8ad356f0274"
+    }
+  }
+}
