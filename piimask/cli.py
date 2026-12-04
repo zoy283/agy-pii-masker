@@ -11,6 +11,7 @@ import time
 from typing import Dict, List, Optional, Sequence
 
 from . import __version__
+from .blacklist import load_blacklist
 from .engine import Masker, count_tokens
 from .handlers import ALL_EXTS, FileResult, extract_all_text, output_name, process
 from .ner import is_ner_available
@@ -84,7 +85,18 @@ def _make_masker(args, vault: Vault) -> Masker:
             raise SystemExit(f"未知类型：{', '.join(sorted(unknown))}")
     use_ner = (not bool(getattr(args, "no_ner", False))) and is_ner_available()
     audit_ner = not bool(getattr(args, "no_audit_ner", False))
-    return Masker(vault, extra_rules=extra, enabled_types=enabled, use_ner=use_ner, audit_ner=audit_ner)
+    try:
+        bl = load_blacklist()
+    except Exception:
+        bl = set()
+    return Masker(
+        vault,
+        extra_rules=extra,
+        enabled_types=enabled,
+        use_ner=use_ner,
+        audit_ner=audit_ner,
+        blacklist=bl,
+    )
 
 
 def parse_selection(raw: str, max_count: int) -> Optional[List[int]]:

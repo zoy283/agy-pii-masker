@@ -43,6 +43,62 @@ from .whitelist import (
 MAX_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB
 
 
+def mask_file_atomic(
+    src_path: str | Path,
+    dst_path: str | Path,
+    vault: Vault,
+    *,
+    whitelist: Optional[Iterable[str]] = None,
+    blacklist: Optional[Iterable[str]] = None,
+    use_ner: bool = True,
+    audit_ner: bool = True,
+    use_vault_terms: bool = True,
+    extra_rules: Sequence[Any] = (),
+) -> FileResult:
+    """将 src_path 脱敏并原子落盘到 dst_path（先写临时文件，成功后 atomic_replace）。"""
+    src = Path(src_path)
+    dst = Path(dst_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    size = src.stat().st_size if src.is_file() else 0
+
+    masker = Masker(
+        vault,
+        extra_rules=extra_rules,
+        use_ner=use_ner,
+        audit_ner=audit_ner,
+        whitelist=whitelist,
+        blacklist=blacklist,
+        use_vault_terms=use_vault_terms,
+    )
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(dst.parent), suffix=dst.suffix or ".tmp"
+    )
+    os.close(fd)
+    tmp_dst = Path(tmp_name)
+    try:
+        res = FileResult(
+            src=str(src),
+            dst=str(tmp_dst),
+            fmt="",
+            action="mask",
+            size=size,
+        )
+        process(str(src), str(tmp_dst), masker, "mask", res)
+        if tmp_dst.exists():
+            atomic_replace(tmp_dst, dst)
+        else:
+            dst.write_text("", encoding="utf-8")
+        res.dst = str(dst)
+        return res
+    except BaseException:
+        if tmp_dst.exists():
+            try:
+                tmp_dst.unlink()
+            except OSError:
+                pass
+        raise
+
+
 def _to_posix(path: str | Path) -> str:
     return str(path).replace("\\", "/")
 
@@ -202,43 +258,18 @@ class PrivacyService:
                     with Vault.locked(self.vault_path) as vault:
                         wl = load_whitelist(self.whitelist_path)
                         bl = load_blacklist(self.blacklist_path)
-                        masker = Masker(
-                            vault,
-                            use_ner=True,
-                            audit_ner=True,
-                            whitelist=wl,
-                            blacklist=bl,
-                            use_vault_terms=True,
-                        )
                         masked_name = vault.register_file(str(src))
                         dst_path = self.masked_dir / masked_name
-                        dst_path.parent.mkdir(parents=True, exist_ok=True)
-
-                        fd, tmp_name = tempfile.mkstemp(
-                            dir=str(dst_path.parent), suffix=dst_path.suffix or ".tmp"
+                        res = mask_file_atomic(
+                            src,
+                            dst_path,
+                            vault,
+                            whitelist=wl,
+                            blacklist=bl,
+                            use_ner=True,
+                            audit_ner=True,
+                            use_vault_terms=True,
                         )
-                        os.close(fd)
-                        tmp_dst = Path(tmp_name)
-                        try:
-                            res = FileResult(
-                                src=str(src),
-                                dst=str(tmp_dst),
-                                fmt="",
-                                action="mask",
-                                size=size,
-                            )
-                            process(str(src), str(tmp_dst), masker, "mask", res)
-                            if tmp_dst.exists():
-                                atomic_replace(tmp_dst, dst_path)
-                            else:
-                                dst_path.write_text("", encoding="utf-8")
-                        except BaseException:
-                            if tmp_dst.exists():
-                                try:
-                                    tmp_dst.unlink()
-                                except OSError:
-                                    pass
-                            raise
                 except Exception as exc:
                     errors.append({"path": str(src), "error": str(exc)})
                     continue
@@ -403,37 +434,17 @@ class PrivacyService:
                 wl = load_whitelist(self.whitelist_path) - mask_vals_set
                 extra_finders = make_literal_finders(mask_entities)
                 with Vault.locked(self.vault_path) as vault:
-                    masker = Masker(
+                    res = mask_file_atomic(
+                        masked_path,
+                        masked_path,
                         vault,
-                        extra_rules=extra_finders,
-                        use_ner=False,
-                        audit_ner=False,
                         whitelist=wl,
                         blacklist=None,
+                        use_ner=False,
+                        audit_ner=False,
                         use_vault_terms=False,
+                        extra_rules=extra_finders,
                     )
-                    fd, tmp_name = tempfile.mkstemp(
-                        dir=str(masked_path.parent), suffix=masked_path.suffix or ".tmp"
-                    )
-                    os.close(fd)
-                    tmp_dst = Path(tmp_name)
-                    try:
-                        res = FileResult(
-                            src=str(masked_path),
-                            dst=str(tmp_dst),
-                            fmt="",
-                            action="mask",
-                            size=masked_path.stat().st_size,
-                        )
-                        process(str(masked_path), str(tmp_dst), masker, "mask", res)
-                        atomic_replace(tmp_dst, masked_path)
-                    except BaseException:
-                        if tmp_dst.exists():
-                            try:
-                                tmp_dst.unlink()
-                            except OSError:
-                                pass
-                        raise
 
                 item["maskedCount"] = int(item.get("maskedCount", 0)) + int(res.total)
                 stats = dict(item.get("stats") or {})

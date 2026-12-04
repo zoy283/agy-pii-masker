@@ -33,6 +33,11 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT))
 
+from piimask.blacklist import (
+    add_word as add_blacklist_word,
+    load_blacklist,
+    remove_word as remove_blacklist_word,
+)
 from piimask.engine import Masker
 from piimask.handlers import (
     ALL_EXTS,
@@ -52,6 +57,7 @@ from piimask.restore_service import (
     restore_file_to_dir,
 )
 from piimask.rules import TYPES, make_literal_finders
+from piimask.service import mask_file_atomic
 from piimask.session import (
     cleanup_stale_data,
     clear_recent_restored,
@@ -181,6 +187,28 @@ TOOLS: List[Dict[str, Any]] = [
         "_meta": APP_ONLY_META,
     },
     {
+        "name": "app_blacklist_add",
+        "title": "添加黑名单词条",
+        "description": "向全局黑名单添加强制脱敏词条（仅面板可调用）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"word": {"type": "string"}},
+            "required": ["word"],
+        },
+        "_meta": APP_ONLY_META,
+    },
+    {
+        "name": "app_blacklist_remove",
+        "title": "移除黑名单词条",
+        "description": "从全局黑名单移除词条（仅面板可调用）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"word": {"type": "string"}},
+            "required": ["word"],
+        },
+        "_meta": APP_ONLY_META,
+    },
+    {
         "name": "app_resolve_ner_alerts",
         "title": "处理 NER 疑似漏脱实体",
         "description": "对疑似遗漏实体执行二次补脱敏、加入白名单或忽略，并确认挂入模型上下文（仅面板可调用）。",
@@ -237,6 +265,11 @@ def _save_vault(vault: Vault) -> None:
 
 def _get_whitelist_path() -> Optional[Path]:
     env_path = os.environ.get("PII_MASKER_WHITELIST_PATH", "").strip()
+    return Path(env_path) if env_path else None
+
+
+def _get_blacklist_path() -> Optional[Path]:
+    env_path = os.environ.get("PII_MASKER_BLACKLIST_PATH", "").strip()
     return Path(env_path) if env_path else None
 
 
@@ -306,8 +339,10 @@ def _state_payload() -> Dict[str, Any]:
 
     vault = _load_vault()
     wl = sorted(load_whitelist(_get_whitelist_path()))
+    bl = sorted(load_blacklist(_get_blacklist_path()))
     return {
         "whitelist": wl,
+        "blacklist": bl,
         "vaultStats": {
             "entries": len(vault.entries),
             "files": len(vault.files),
@@ -331,6 +366,7 @@ def _handle_mask_upload(args: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError(f"文件超过 20MB 限制（当前 {len(raw_bytes) / 1048576:.1f} MB）")
 
     wl = load_whitelist(_get_whitelist_path())
+    bl = load_blacklist(_get_blacklist_path())
     masked_dir = get_masked_dir()
 
     with tempfile.TemporaryDirectory(prefix="piimask_up_") as tmpdir:
@@ -338,18 +374,18 @@ def _handle_mask_upload(args: Dict[str, Any]) -> Dict[str, Any]:
         tmp_src.write_bytes(raw_bytes)
 
         with Vault.locked(get_shared_vault_path()) as vault:
-            masker = Masker(vault, use_ner=True, audit_ner=True, whitelist=wl)
             masked_name = vault.register_file(str(tmp_src))
             dst_path = masked_dir / masked_name
-
-            res = FileResult(
-                src=str(tmp_src),
-                dst=str(dst_path),
-                fmt="",
-                action="mask",
-                size=len(raw_bytes),
+            res = mask_file_atomic(
+                tmp_src,
+                dst_path,
+                vault,
+                whitelist=wl,
+                blacklist=bl,
+                use_ner=True,
+                audit_ner=True,
+                use_vault_terms=True,
             )
-            process(str(tmp_src), str(dst_path), masker, "mask", res)
 
     wl_vals = sorted({val for _, val in (res.whitelisted or [])})
     seen_alert_vals: set[str] = set()
@@ -357,7 +393,7 @@ def _handle_mask_upload(args: Dict[str, Any]) -> Dict[str, Any]:
     for t, v in res.ner_alerts or []:
         val = str(v).strip()
         ent_type = str(t).strip().upper() or "ORG"
-        if not val or val in wl or val in seen_alert_vals:
+        if not val or val in bl or (val in wl and val not in bl) or val in seen_alert_vals:
             continue
         seen_alert_vals.add(val)
         ner_alerts.append(
@@ -479,33 +515,17 @@ def _handle_resolve_ner_alerts(args: Dict[str, Any]) -> Dict[str, Any]:
         wl = load_whitelist(wl_path) - {v for _, v in entities}
         extra_finders = make_literal_finders(entities)
         with Vault.locked(get_shared_vault_path()) as vault:
-            masker = Masker(
+            res = mask_file_atomic(
+                masked_path,
+                masked_path,
                 vault,
-                extra_rules=extra_finders,
+                whitelist=wl,
+                blacklist=None,
                 use_ner=False,
                 audit_ner=False,
-                whitelist=wl,
+                use_vault_terms=False,
+                extra_rules=extra_finders,
             )
-            fd, tmp_name = tempfile.mkstemp(dir=str(masked_path.parent), suffix=masked_path.suffix)
-            os.close(fd)
-            tmp_dst = Path(tmp_name)
-            try:
-                res = FileResult(
-                    src=str(masked_path),
-                    dst=str(tmp_dst),
-                    fmt="",
-                    action="mask",
-                    size=masked_path.stat().st_size,
-                )
-                process(str(masked_path), str(tmp_dst), masker, "mask", res)
-                os.replace(str(tmp_dst), str(masked_path))
-            except BaseException:
-                if tmp_dst.exists():
-                    try:
-                        tmp_dst.unlink()
-                    except OSError:
-                        pass
-                raise
 
         item["maskedCount"] = int(item.get("maskedCount", 0)) + int(res.total)
         stats = dict(item.get("stats") or {})
@@ -871,6 +891,16 @@ def _handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             wl_path = _get_whitelist_path()
             removed = remove_word(word, wl_path)
             return _tool_ok("ok", {"removed": removed, "whitelist": sorted(load_whitelist(wl_path))})
+        if name == "app_blacklist_add":
+            word = str(args.get("word", "")).strip()
+            bl_path = _get_blacklist_path()
+            added = add_blacklist_word(word, bl_path)
+            return _tool_ok("ok", {"added": added, "blacklist": sorted(load_blacklist(bl_path))})
+        if name == "app_blacklist_remove":
+            word = str(args.get("word", "")).strip()
+            bl_path = _get_blacklist_path()
+            removed = remove_blacklist_word(word, bl_path)
+            return _tool_ok("ok", {"removed": removed, "blacklist": sorted(load_blacklist(bl_path))})
         if name == "app_resolve_ner_alerts":
             return _tool_ok("ok", _handle_resolve_ner_alerts(args))
         if name == "app_clear_recent_restored":

@@ -808,6 +808,21 @@
     </div>
   </div>
 
+  <!-- Collapsible Blacklist -->
+  <div class="section">
+    <div id="blToggle" class="section-head clickable">
+      <span>黑名单强制脱敏 (<span id="blCount">0</span>)</span>
+      <span id="blArrow">▸</span>
+    </div>
+    <div id="blBody" class="drawer-body">
+      <div id="blTags" class="wl-tags"></div>
+      <form id="blForm" class="wl-form">
+        <input id="blInput" class="wl-input" type="text" placeholder="添加强制脱敏词条…" />
+        <button id="blAddBtn" class="wl-add" type="submit">添加</button>
+      </form>
+    </div>
+  </div>
+
   <!-- Footer -->
   <div class="footer">
     <span id="engineStatus">正在连接本地引擎…</span>
@@ -836,6 +851,7 @@
       let lastRenderedFilesJson = null;
       let lastRenderedRestoredJson = null;
       let lastRenderedWhitelistJson = null;
+      let lastRenderedBlacklistJson = null;
 
       function applyTheme(ctx) {
         if (!ctx) return;
@@ -998,6 +1014,7 @@
       const state = {
         attachedFiles: [],
         whitelist: [],
+        blacklist: [],
         vaultStats: { entries: 0, files: 0 },
         nerAvailable: false,
         restoredDir: '',
@@ -1145,6 +1162,9 @@
         if (Array.isArray(data.whitelist)) {
           state.whitelist = data.whitelist;
         }
+        if (Array.isArray(data.blacklist)) {
+          state.blacklist = data.blacklist;
+        }
         if (data.vaultStats && typeof data.vaultStats === 'object') {
           state.vaultStats = data.vaultStats;
         }
@@ -1156,6 +1176,7 @@
         }
         renderRestored();
         renderWhitelist();
+        renderBlacklist();
         updateFooter();
       }
 
@@ -1843,91 +1864,134 @@
         }
       });
 
-      // ----- Whitelist Drawer -----
-      const wlToggle = document.getElementById('wlToggle');
-      const wlBody = document.getElementById('wlBody');
-      const wlArrow = document.getElementById('wlArrow');
-      const wlCount = document.getElementById('wlCount');
-      const wlTags = document.getElementById('wlTags');
-      const wlForm = document.getElementById('wlForm');
-      const wlInput = document.getElementById('wlInput');
-      const wlAddBtn = document.getElementById('wlAddBtn');
+      // ----- Whitelist & Blacklist Drawers -----
+      function createWordListDrawer(cfg) {
+        const toggle = document.getElementById(cfg.toggleId);
+        const body = document.getElementById(cfg.bodyId);
+        const arrow = document.getElementById(cfg.arrowId);
+        const countEl = document.getElementById(cfg.countId);
+        const tagsEl = document.getElementById(cfg.tagsId);
+        const form = document.getElementById(cfg.formId);
+        const input = document.getElementById(cfg.inputId);
+        const addBtn = document.getElementById(cfg.addBtnId);
 
-      function renderWhitelist() {
-        const nextJson = JSON.stringify(state.whitelist);
-        if (nextJson === lastRenderedWhitelistJson) return;
-        lastRenderedWhitelistJson = nextJson;
+        function render() {
+          const list = state[cfg.stateKey] || [];
+          const nextJson = JSON.stringify(list);
+          if (nextJson === cfg.getLastJson()) return;
+          cfg.setLastJson(nextJson);
 
-        wlCount.textContent = String(state.whitelist.length);
-        wlTags.replaceChildren();
-        if (state.whitelist.length === 0) {
-          const empty = document.createElement('span');
-          empty.className = 'wl-empty';
-          empty.textContent = '暂无白名单词条，添加后脱敏时将自动放行';
-          wlTags.appendChild(empty);
-          return;
-        }
-        state.whitelist.forEach((word) => {
-          const tag = document.createElement('span');
-          tag.className = 'wl-tag';
-          const text = document.createElement('span');
-          text.textContent = word;
-          const del = document.createElement('button');
-          del.type = 'button';
-          del.textContent = '×';
-          del.title = '移除白名单';
-          del.addEventListener('click', async () => {
-            if (!(await ensureConnected())) return;
-            del.disabled = true;
-            inFlightOps++;
-            try {
-              const data = await callTool('app_whitelist_remove', { word });
-              if (Array.isArray(data.whitelist)) {
-                state.whitelist = data.whitelist;
-                renderWhitelist();
+          countEl.textContent = String(list.length);
+          tagsEl.replaceChildren();
+          if (list.length === 0) {
+            const empty = document.createElement('span');
+            empty.className = 'wl-empty';
+            empty.textContent = cfg.emptyText;
+            tagsEl.appendChild(empty);
+            return;
+          }
+          list.forEach((word) => {
+            const tag = document.createElement('span');
+            tag.className = 'wl-tag';
+            const text = document.createElement('span');
+            text.textContent = word;
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.textContent = '×';
+            del.title = cfg.removeTitle;
+            del.addEventListener('click', async () => {
+              if (!(await ensureConnected())) return;
+              del.disabled = true;
+              inFlightOps++;
+              try {
+                const data = await callTool(cfg.removeTool, { word });
+                if (Array.isArray(data[cfg.stateKey])) {
+                  state[cfg.stateKey] = data[cfg.stateKey];
+                  render();
+                }
+                showToast(`已移除${cfg.label}：${word}`, 'info');
+              } catch (err) {
+                del.disabled = false;
+                showToast(`移除${cfg.label}失败：` + formatError(err), 'error');
+              } finally {
+                inFlightOps--;
               }
-              showToast(`已移除白名单：${word}`, 'info');
-            } catch (err) {
-              del.disabled = false;
-              showToast('移除白名单失败：' + formatError(err), 'error');
-            } finally {
-              inFlightOps--;
-            }
+            });
+            tag.append(text, del);
+            tagsEl.appendChild(tag);
           });
-          tag.append(text, del);
-          wlTags.appendChild(tag);
+        }
+
+        toggle.addEventListener('click', () => {
+          const open = body.classList.toggle('open');
+          arrow.textContent = open ? '▾' : '▸';
         });
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const val = input.value.trim();
+          if (!val) return;
+          if (!(await ensureConnected())) return;
+          addBtn.disabled = true;
+          inFlightOps++;
+          try {
+            const data = await callTool(cfg.addTool, { word: val });
+            if (Array.isArray(data[cfg.stateKey])) {
+              state[cfg.stateKey] = data[cfg.stateKey];
+              render();
+            }
+            input.value = '';
+            showToast(
+              data.added ? `已添加${cfg.label}：${val}` : `词条已在${cfg.label}中：${val}`,
+              data.added ? 'success' : 'info'
+            );
+          } catch (err) {
+            showToast(`添加${cfg.label}失败：` + formatError(err), 'error');
+          } finally {
+            inFlightOps--;
+            addBtn.disabled = false;
+          }
+        });
+
+        return render;
       }
 
-      wlToggle.addEventListener('click', () => {
-        const open = wlBody.classList.toggle('open');
-        wlArrow.textContent = open ? '▾' : '▸';
+      const renderWhitelist = createWordListDrawer({
+        toggleId: 'wlToggle',
+        bodyId: 'wlBody',
+        arrowId: 'wlArrow',
+        countId: 'wlCount',
+        tagsId: 'wlTags',
+        formId: 'wlForm',
+        inputId: 'wlInput',
+        addBtnId: 'wlAddBtn',
+        stateKey: 'whitelist',
+        label: '白名单',
+        emptyText: '暂无白名单词条，添加后脱敏时将自动放行',
+        removeTitle: '移除白名单',
+        addTool: 'app_whitelist_add',
+        removeTool: 'app_whitelist_remove',
+        getLastJson: () => lastRenderedWhitelistJson,
+        setLastJson: (v) => { lastRenderedWhitelistJson = v; },
       });
 
-      wlForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const val = wlInput.value.trim();
-        if (!val) return;
-        if (!(await ensureConnected())) return;
-        wlAddBtn.disabled = true;
-        inFlightOps++;
-        try {
-          const data = await callTool('app_whitelist_add', { word: val });
-          if (Array.isArray(data.whitelist)) {
-            state.whitelist = data.whitelist;
-            renderWhitelist();
-          }
-          wlInput.value = '';
-          showToast(
-            data.added ? `已添加白名单：${val}` : `词条已在白名单中：${val}`,
-            data.added ? 'success' : 'info'
-          );
-        } catch (err) {
-          showToast('添加白名单失败：' + formatError(err), 'error');
-        } finally {
-          inFlightOps--;
-          wlAddBtn.disabled = false;
-        }
+      const renderBlacklist = createWordListDrawer({
+        toggleId: 'blToggle',
+        bodyId: 'blBody',
+        arrowId: 'blArrow',
+        countId: 'blCount',
+        tagsId: 'blTags',
+        formId: 'blForm',
+        inputId: 'blInput',
+        addBtnId: 'blAddBtn',
+        stateKey: 'blacklist',
+        label: '黑名单',
+        emptyText: '暂无黑名单词条，添加后脱敏时将强制替换为 [[CUSTOM_N]]',
+        removeTitle: '移除黑名单',
+        addTool: 'app_blacklist_add',
+        removeTool: 'app_blacklist_remove',
+        getLastJson: () => lastRenderedBlacklistJson,
+        setLastJson: (v) => { lastRenderedBlacklistJson = v; },
       });
 
       // ----- Startup Handshake & Initial State Sync -----
@@ -1935,6 +1999,7 @@
         renderFiles();
         renderRestored();
         renderWhitelist();
+        renderBlacklist();
 
         try {
           const res = await request(
