@@ -1,0 +1,79 @@
+# pii-masker 架构演进路线图执行总结报告
+
+> 关联评估报告：[架构评估报告 (architecture-review.md)](./architecture-review.md)  
+> 关联路线图：[分优先级演进路线图 (roadmap.md)](./roadmap.md)  
+> 执行日期：2026-12-04  
+> 总体结论：**P0-1 ~ P0-6、P1-1 ~ P1-3、P2-1 ~ P2-3 共 12 项里程碑全部落地，每步均完成独立测试与 Git Commit 备份，最终全量 59 项单元测试与模型 SHA-256 校验全部通过。**
+
+---
+
+## 一、P0 · 立即修复阶段（Bug 消除与竞态修补）
+
+| 编号 | 改动明细 | 涉及文件 | Git Commit |
+| --- | --- | --- | --- |
+| **P0-1** | 导入 `PPTX_EXTS`，在 `_read_masked_resource` 将 `.pptx` 纳入 `extract_all_text` 文本抽取分支，避免返回二进制 ZIP 流 | [piimask/mcp_server.py](../piimask/mcp_server.py) | `6637c77` |
+| **P0-2** | `process_hook_payload` 读取映射库改用 `Vault.load_locked()`，写 `restored_steps` 改用 `update_shared_state()` 跨进程事务锁 | [hooks/post_invoc.py](../hooks/post_invoc.py) | `6637c77` |
+| **P0-3** | DOCX `_mask_cell_text` 统一复用 `masker.mask_cell()`，对齐白名单放行、黑名单 `[[CUSTOM_N]]` 与历史类型一致，并转存 `whitelisted_hits` | [piimask/handlers/docx_handler.py](../piimask/handlers/docx_handler.py) | `f49d78d` |
+| **P0-4** | `Masker.mask_cell` 改用缓存的 `_vault_term_map_and_index()` 消除大表 $O(N \times V)$ 重建开销；清理未引用的 `_restore_regex` | [piimask/engine.py](../piimask/engine.py) | `f49d78d` |
+| **P0-5** | 为 `NERDetector` 增加 `_instance_lock = threading.Lock()`，并在 `get_instance()` 实现双重检查锁定 | [piimask/ner.py](../piimask/ner.py) | `f49d78d` |
+| **P0-6** | 新增 `Masker.needs_restore()`，修复 CSV/DOCX/XLSX 仅含混淆文件名段落/单元格的还原短路；`cleanup_stale_data` 同步清理失效 `file_meta` 并截断 `restored_steps` 至最近 200 条 | [piimask/engine.py](../piimask/engine.py)、[piimask/handlers/](../piimask/handlers/__init__.py)、[piimask/session.py](../piimask/session.py) | `98947ea` |
+
+---
+
+## 二、P1 · 中期架构收敛阶段（统一服务层与封堵泄露面）
+
+| 编号 | 改动明细 | 涉及文件 | Git Commit |
+| --- | --- | --- | --- |
+| **P1-1** | 新增通用扁平词表组件 `wordlist.py` 统一 `whitelist.py`/`blacklist.py`（支持 `PII_MASKER_WHITELIST_PATH`）；在 `service.py` 抽取 `mask_file_atomic()`；MCP 端新增 `app_blacklist_add`/`app_blacklist_remove`、开启 `use_vault_terms=True` 与黑名单脱敏；CLI 接入黑名单；`ui/app.html` 新增纯 DOM API（零 `innerHTML`）黑名单抽屉 | [piimask/wordlist.py](../piimask/wordlist.py)、[piimask/whitelist.py](../piimask/whitelist.py)、[piimask/blacklist.py](../piimask/blacklist.py)、[piimask/service.py](../piimask/service.py)、[piimask/mcp_server.py](../piimask/mcp_server.py)、[piimask/cli.py](../piimask/cli.py)、[ui/app.html](../ui/app.html) | `eeec36e` |
+| **P1-2** | DOCX `_handle_docx_extra` 通过 `_handle_xml_text_nodes` 按段落聚合修订/文本框/脚注跨 run 节点并偏移回写；XLSX 支持工作表名（自动转换 `【TYPE_N】` 并限 31 字符防重名）、单元格批注、页眉页脚与公式字符串字面量审计告警；PPTX 复用 `_run_spans` 保留局部样式，补齐表头/KV 表格识别并修复 2 行 KV 表末行误判；PowerPoint COM 增加 `AutomationSecurity = 3` 防弹窗阻塞 | [piimask/handlers/docx_handler.py](../piimask/handlers/docx_handler.py)、[piimask/handlers/xlsx_handler.py](../piimask/handlers/xlsx_handler.py)、[piimask/handlers/pptx_handler.py](../piimask/handlers/pptx_handler.py)、[piimask/office_bridge.py](../piimask/office_bridge.py) | `4b2357e` |
+| **P1-3** | 在 `post_invoc.py` 新增 `_load_last_turn_steps()`，从 `transcript_full.jsonl` 末尾逆向分块读取并仅解析最后一个 `USER_INPUT` 之后的本轮记录 | [hooks/post_invoc.py](../hooks/post_invoc.py) | `0adcb45` |
+
+---
+
+## 三、P2 · 长期演进阶段（模块化、安全加固与仓库治理）
+
+| 编号 | 改动明细 | 涉及文件 | Git Commit |
+| --- | --- | --- | --- |
+| **P2-1** | 将原 `handlers.py` 拆分为 `piimask/handlers/` 子包，原 `rules.py` 拆分为 `piimask/rules/` 子包（保持顶层导出兼容）；导出公共常量 `ORG_GENERIC_EXACT`、`GENERIC_ENTITY_NOISE`；新增 `Masker.document_scope()` 上下文管理器与 `masked_compact_set()` | [piimask/handlers/](../piimask/handlers/__init__.py)、[piimask/rules/](../piimask/rules/__init__.py)、[piimask/engine.py](../piimask/engine.py)、[piimask/ner.py](../piimask/ner.py) | `1ba7572` |
+| **P2-2** | 实现 `PII_MASKER_WORKSPACE_SCOPE` 作用域目录隔离（`resolve_scoped_dir`）；实现可选 Windows DPAPI（`CryptProtectData`/`CryptUnprotectData`）静态加密保护（`PII_MASKER_ENCRYPT_VAULT=1`）；还原命中通过 `Vault.flush_last_used()` 合并续期 `last_used`；新增 `NERDetector.clear_cache()`、`segmenter.clear_caches()` 与 `PrivacyService.clear_memory_caches()` 在批处理结束后清空明文缓存 | [piimask/session.py](../piimask/session.py)、[piimask/vault.py](../piimask/vault.py)、[piimask/restore_service.py](../piimask/restore_service.py)、[piimask/service.py](../piimask/service.py)、[piimask/mcp_server.py](../piimask/mcp_server.py)、[hooks/post_invoc.py](../hooks/post_invoc.py)、[piimask/ner.py](../piimask/ner.py)、[piimask/segmenter.py](../piimask/segmenter.py) | `23ce250` |
+| **P2-3** | 生成 `vendor/models/ner/manifest.json`（记录 12 层 RoBERTa-CLUENER2020 INT8 实际大小与 SHA-256）并新增 `scripts/fetch_ner_model.py`；全面更新 `README.md`，修正模型体积描述（约 98MB）、补充 Desktop 桌面工作台、黑名单、安全环境变量、子包目录树与 `vendor/pypdf/` 兜底说明 | [vendor/models/ner/manifest.json](../vendor/models/ner/manifest.json)、[scripts/fetch_ner_model.py](../scripts/fetch_ner_model.py)、[README.md](../README.md) | `5b4865d` |
+
+---
+
+## 四、验收测试与校验结果
+
+### 4.1 新增专项测试文件
+- [tests/test_p0_fixes.py](../tests/test_p0_fixes.py)：覆盖 P0-1 ~ P0-6 全部缺陷与回归场景
+- [tests/test_p1_fixes.py](../tests/test_p1_fixes.py)：覆盖 P1-1 ~ P1-3（词表统一、MCP 黑名单与 UI 零 `innerHTML`、Office 次生泄露面、大 transcript 逆向分块读取）
+- [tests/test_p2_security.py](../tests/test_p2_security.py)：覆盖 P2-2 全部 4 项安全加固（作用域隔离、Windows DPAPI 加解密、热映射续期抗 TTL 淘汰、内存缓存清空）
+
+### 4.2 最终执行命令与结果
+1. **NER 模型完整性校验**：
+   ```powershell
+   .\.venv-desktop\Scripts\python.exe scripts/fetch_ner_model.py --verify-only
+   ```
+   结果：`model_quantized.onnx`（102,458,627 bytes）、`vocab.txt`（130,662 bytes）、`config.json`（2,163 bytes）全部 `[OK]`。
+2. **全量单元测试**：
+   ```powershell
+   .\.venv-desktop\Scripts\python.exe -m unittest tests/test_p0_fixes.py tests/test_p1_fixes.py tests/test_p2_security.py tests/test_plugin_e2e.py tests/test_desktop.py tests/test_ner.py tests/test_adversarial_regression.py
+   ```
+   结果：**`Ran 59 tests in 19.027s — OK`**（零失败、零错误）。
+
+---
+
+## 五、Git Commit 备份全览
+
+| Commit SHA | 提交说明 | 所属阶段 |
+| --- | --- | --- |
+| `e46ce4b` | `docs: add architecture review report and evolution roadmap` | 文档基线 |
+| `6637c77` | `fix(mcp,hook): support pptx resource reading and lock post_invoc vault/state access` | P0-1, P0-2 |
+| `f49d78d` | `fix(handlers,engine,ner): honor lists in docx cells, cache mask_cell vault map, lock NER init` | P0-3, P0-4, P0-5 |
+| `98947ea` | `fix(handlers,session): restore filename-only blocks, prune state metadata, add P0 tests` | P0-6 |
+| `eeec36e` | `feat(service,mcp,ui): unify wordlist store, add blacklist and atomic masking to MCP/CLI` | P1-1 |
+| `4b2357e` | `fix(handlers,office_bridge): close Office secondary leak vectors and preserve PPTX runs` | P1-2 |
+| `0adcb45` | `perf(hook): read transcript_full.jsonl backwards from EOF for current turn` | P1-3 |
+| `1ba7572` | `refactor(handlers,rules,engine): split monolithic modules into packages and decouple private APIs` | P2-1 |
+| `23ce250` | `feat(security): add workspace vault scoping, optional DPAPI encryption, last_used renewal, and cache clearing` | P2-2 |
+| `5b4865d` | `docs(readme,model): add NER model manifest/verifier and sync README with desktop, blacklist, and architecture` | P2-3 |
+
+> 注：工作区既有未提交修改 `start_desktop.bat` 在全流程中严格保持未触动。
