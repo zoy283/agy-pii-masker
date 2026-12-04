@@ -546,7 +546,9 @@ def _bypass_restore_files(
         try:
             if not file_needs_restore(cand, vault, require_masked_filename=True):
                 continue
-            info = restore_file_to_dir(cand, vault, restored_dir, overwrite=True)
+            info = restore_file_to_dir(
+                cand, vault, restored_dir, overwrite=True, vault_path=get_shared_vault_path()
+            )
         except Exception:
             continue
 

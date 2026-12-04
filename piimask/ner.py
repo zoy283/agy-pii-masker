@@ -421,6 +421,11 @@ class NERDetector:
         }
 
     @classmethod
+    def clear_cache(cls) -> None:
+        """清空块级 NER 推理缓存，减少常驻内存明文滞留。"""
+        cls._infer_chunk_cached.cache_clear()
+
+    @classmethod
     def get_instance(cls) -> Optional[NERDetector]:
         if not is_ner_available():
             return None

@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -49,6 +50,26 @@ def is_agy_plugin_installed() -> bool:
     return (AGY_PLUGIN_INSTALL_DIR / "plugin.json").is_file() or DEFAULT_PLUGIN_DATA.exists()
 
 
+def resolve_scoped_dir(base_dir: Path, scope: str) -> Path:
+    """将基础数据目录隔离到按 scope（工作区路径或项目标识）哈希的子目录下。"""
+    cleaned = str(scope or "").strip()
+    if not cleaned:
+        return base_dir
+    try:
+        norm = os.path.normcase(os.path.abspath(cleaned)) if (os.path.sep in cleaned or "/" in cleaned or ":" in cleaned) else cleaned.lower()
+    except Exception:
+        norm = cleaned.lower()
+    digest = hashlib.sha1(norm.encode("utf-8")).hexdigest()[:12]
+    return base_dir / "scopes" / digest
+
+
+def _apply_workspace_scope(d: Path) -> Path:
+    scope = os.environ.get("PII_MASKER_WORKSPACE_SCOPE", "").strip()
+    if scope:
+        return resolve_scoped_dir(d, scope)
+    return d
+
+
 def resolve_desktop_data_dir(override: Optional[str | Path] = None) -> Path:
     """Desktop 数据目录解析顺序：
     1. 显式 override 参数；
@@ -69,11 +90,12 @@ def resolve_desktop_data_dir(override: Optional[str | Path] = None) -> Path:
     else:
         d = _default_desktop_data_dir()
 
+    d = _apply_workspace_scope(d)
     try:
         d.mkdir(parents=True, exist_ok=True)
         return d
     except OSError:
-        fallback = Path(__file__).resolve().parent.parent / ".desktop_data"
+        fallback = _apply_workspace_scope(Path(__file__).resolve().parent.parent / ".desktop_data")
         fallback.mkdir(parents=True, exist_ok=True)
         return fallback
 
@@ -89,6 +111,7 @@ def get_data_dir(override: Optional[str | Path] = None) -> Path:
         )
         env_dir = next((c for c in candidates if c and "${" not in c), "")
         d = Path(env_dir) if env_dir else DEFAULT_PLUGIN_DATA
+        d = _apply_workspace_scope(d)
     d.mkdir(parents=True, exist_ok=True)
     return d
 

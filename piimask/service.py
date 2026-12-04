@@ -10,14 +10,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from . import restore_service
+from . import restore_service, segmenter
 from .blacklist import (
     load_blacklist,
     save_blacklist,
 )
 from .engine import Masker, iter_tokens
 from .handlers import ALL_EXTS, FileResult, looks_binary, process
-from .ner import is_ner_available
+from .ner import NERDetector, is_ner_available
 from .restore_service import restore_file_to_dir
 from .rules import TYPES, is_token, make_literal_finders
 from .session import (
@@ -190,6 +190,11 @@ class PrivacyService:
         state, _ = update_desktop_state(_mutate, data_dir=self.data_dir)
         return state
 
+    def clear_memory_caches(self) -> None:
+        """清空进程内 NER 与分词明文缓存，降低常驻内存敏感文本滞留风险。"""
+        NERDetector.clear_cache()
+        segmenter.clear_caches()
+
     def startup_cleanup(self) -> Dict[str, int]:
         """执行启动清理（7天脱敏副本、30天陈旧映射，永不删 restored/）。"""
         with self._lock:
@@ -225,6 +230,17 @@ class PrivacyService:
         with self._lock:
             results: List[Dict[str, Any]] = []
             errors: List[Dict[str, str]] = []
+            try:
+                return self._mask_files_impl(file_paths, results, errors)
+            finally:
+                self.clear_memory_caches()
+
+    def _mask_files_impl(
+        self,
+        file_paths: Sequence[str | Path],
+        results: List[Dict[str, Any]],
+        errors: List[Dict[str, str]],
+    ) -> Dict[str, Any]:
 
             for raw_path in file_paths or ():
                 src = Path(raw_path)
@@ -629,7 +645,7 @@ class PrivacyService:
                 )
                 try:
                     info = restore_file_to_dir(
-                        src, vault, self.restored_dir, overwrite=True
+                        src, vault, self.restored_dir, overwrite=True, vault_path=self.vault_path
                     )
                 except Exception as exc:
                     errors.append({"path": str(src), "error": str(exc)})

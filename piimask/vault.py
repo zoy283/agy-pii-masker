@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -26,6 +27,98 @@ TOKEN_TMPL = "[[{type}_{n}]]"
 _THREAD_LOCKS_GUARD = threading.Lock()
 _THREAD_LOCKS: Dict[str, threading.RLock] = {}
 _LOCK_DEPTH: Dict[tuple[int, str], int] = {}
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    class _DPAPI_BLOB(ctypes.Structure):
+        _fields_ = [
+            ("cbData", wintypes.DWORD),
+            ("pbData", ctypes.POINTER(ctypes.c_ubyte)),
+        ]
+
+    _crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    _kernel32_dpapi = ctypes.WinDLL("kernel32", use_last_error=True)
+    _crypt32.CryptProtectData.argtypes = [
+        ctypes.POINTER(_DPAPI_BLOB),
+        wintypes.LPCWSTR,
+        ctypes.POINTER(_DPAPI_BLOB),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(_DPAPI_BLOB),
+    ]
+    _crypt32.CryptProtectData.restype = wintypes.BOOL
+    _crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(_DPAPI_BLOB),
+        ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.POINTER(_DPAPI_BLOB),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(_DPAPI_BLOB),
+    ]
+    _crypt32.CryptUnprotectData.restype = wintypes.BOOL
+    _kernel32_dpapi.LocalFree.argtypes = [ctypes.c_void_p]
+    _kernel32_dpapi.LocalFree.restype = ctypes.c_void_p
+
+
+def _dpapi_protect(plain: bytes) -> bytes:
+    if sys.platform != "win32":
+        raise RuntimeError("Windows DPAPI 仅支持 win32 平台")
+    buf = ctypes.create_string_buffer(plain, len(plain))
+    in_blob = _DPAPI_BLOB(len(plain), ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte)))
+    out_blob = _DPAPI_BLOB()
+    if not _crypt32.CryptProtectData(
+        ctypes.byref(in_blob),
+        "pii-masker-vault",
+        None,
+        None,
+        None,
+        0x1,  # CRYPTPROTECT_UI_FORBIDDEN
+        ctypes.byref(out_blob),
+    ):
+        err = ctypes.get_last_error()
+        raise OSError(f"CryptProtectData 失败 (winerror={err})")
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        if out_blob.pbData:
+            _kernel32_dpapi.LocalFree(out_blob.pbData)
+
+
+def _dpapi_unprotect(cipher: bytes) -> bytes:
+    if sys.platform != "win32":
+        raise RuntimeError("Windows DPAPI 仅支持 win32 平台")
+    buf = ctypes.create_string_buffer(cipher, len(cipher))
+    in_blob = _DPAPI_BLOB(len(cipher), ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte)))
+    out_blob = _DPAPI_BLOB()
+    if not _crypt32.CryptUnprotectData(
+        ctypes.byref(in_blob),
+        None,
+        None,
+        None,
+        None,
+        0x1,  # CRYPTPROTECT_UI_FORBIDDEN
+        ctypes.byref(out_blob),
+    ):
+        err = ctypes.get_last_error()
+        raise OSError(f"CryptUnprotectData 失败 (winerror={err})")
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        if out_blob.pbData:
+            _kernel32_dpapi.LocalFree(out_blob.pbData)
+
+
+def _should_encrypt_vault() -> bool:
+    return sys.platform == "win32" and os.environ.get("PII_MASKER_ENCRYPT_VAULT", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
 
 
 def _get_thread_lock(norm_lock_path: str) -> threading.RLock:
@@ -168,6 +261,9 @@ class Vault:
             str(k): int(val) for k, val in dict(data.get("counters", {})).items()
         }
         self._file_counter: int = int(data.get("file_counter", 0))
+        self._touched: bool = False
+        self._touched_tokens: set[str] = set()
+        self._loaded_encrypted: bool = False
         for k in self.files:
             m_fn = re.search(r"(\d+)$", os.path.splitext(k)[0])
             if m_fn:
@@ -210,10 +306,12 @@ class Vault:
             entry = self._entry_by_token.get(key)
             if entry is not None:
                 entry["last_used"] = self._now_iso()
+                self._touched = True
+                self._touched_tokens.add(key)
         return val
 
     def value_of_parts(self, type_: str, n: int) -> Optional[str]:
-        return self._by_token.get(TOKEN_TMPL.format(type=type_, n=n))
+        return self.value_of(TOKEN_TMPL.format(type=type_, n=n))
 
     # -- 分配 -------------------------------------------------------------
     def get_or_create(self, type_: str, value: str, haystack: str = "") -> str:
@@ -494,14 +592,53 @@ class Vault:
             out["file_counter"] = self._file_counter
         return out
 
-    def save(self, path: str) -> None:
+    def flush_last_used(self, path: str | Path) -> int:
+        """将内存中命中的热映射 last_used 时间戳持锁合并写回磁盘，防止被 TTL 误淘汰。"""
+        p = str(path)
+        if not self._touched or not self._touched_tokens or not os.path.isfile(p):
+            return 0
+        updated = 0
+        with file_lock(p):
+            disk_vault = type(self).load(p)
+            for tok in list(self._touched_tokens):
+                mem_entry = self._entry_by_token.get(tok)
+                disk_entry = disk_vault._entry_by_token.get(tok)
+                if mem_entry is None or disk_entry is None:
+                    continue
+                mem_ts = str(mem_entry.get("last_used") or "")
+                disk_ts = str(disk_entry.get("last_used") or "")
+                if mem_ts and mem_ts > disk_ts:
+                    disk_entry["last_used"] = mem_ts
+                    updated += 1
+            if updated > 0:
+                disk_vault.save(p)
+        self._touched = False
+        self._touched_tokens.clear()
+        return updated
+
+    def save(self, path: str, *, encrypt: Optional[bool] = None) -> None:
         directory = os.path.dirname(os.path.abspath(path)) or "."
         os.makedirs(directory, exist_ok=True)
+        use_enc = (
+            (_should_encrypt_vault() or self._loaded_encrypted)
+            if encrypt is None
+            else (bool(encrypt) and sys.platform == "win32")
+        )
+        payload_obj: dict = self.to_dict()
+        if use_enc and sys.platform == "win32":
+            plain_bytes = json.dumps(payload_obj, ensure_ascii=False).encode("utf-8")
+            cipher = _dpapi_protect(plain_bytes)
+            payload_obj = {
+                "version": self.version,
+                "encrypted": "win32-dpapi",
+                "payload": base64.b64encode(cipher).decode("ascii"),
+            }
+
         with file_lock(path):
             fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    json.dump(self.to_dict(), fh, ensure_ascii=False, indent=2)
+                    json.dump(payload_obj, fh, ensure_ascii=False, indent=2)
                 atomic_replace(tmp, path)
             except BaseException:
                 if os.path.exists(tmp):
@@ -511,7 +648,17 @@ class Vault:
     @classmethod
     def load(cls, path: str) -> "Vault":
         with open(path, "r", encoding="utf-8") as fh:
-            return cls(json.load(fh))
+            raw = json.load(fh)
+        was_encrypted = False
+        if isinstance(raw, dict) and raw.get("encrypted") == "win32-dpapi" and "payload" in raw:
+            if sys.platform != "win32":
+                raise RuntimeError("此加密映射库采用 Windows DPAPI 保护，仅可在 Windows 下读取")
+            plain = _dpapi_unprotect(base64.b64decode(str(raw["payload"])))
+            raw = json.loads(plain.decode("utf-8"))
+            was_encrypted = True
+        inst = cls(raw)
+        inst._loaded_encrypted = was_encrypted
+        return inst
 
     @classmethod
     def load_locked(cls, path: str | Path, timeout: float = 15.0) -> "Vault":

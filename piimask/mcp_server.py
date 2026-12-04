@@ -615,6 +615,7 @@ def _handle_restore_upload(args: Dict[str, Any]) -> Dict[str, Any]:
             restored_dir,
             input_name=raw_name,
             overwrite=True,
+            vault_path=get_shared_vault_path(),
         )
 
     if result["restoredCount"] == 0 and not result.get("filenameRestored"):

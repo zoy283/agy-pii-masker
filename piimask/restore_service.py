@@ -228,6 +228,7 @@ def restore_file_to_dir(
     *,
     input_name: str | None = None,
     overwrite: bool = True,
+    vault_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """将含占位符的文件只读还原为纯干净明文 (annotate=False) 并保存到 restored_dir。
 
@@ -275,6 +276,11 @@ def restore_file_to_dir(
         size=src.stat().st_size,
     )
     process(str(src), str(dst_path), masker, "restore", res)
+    if res.restored > 0 and vault_path is not None and hasattr(vault, "flush_last_used"):
+        try:
+            vault.flush_last_used(vault_path)
+        except Exception:
+            pass
 
     index[out_name.lower()] = {
         "name": out_name,

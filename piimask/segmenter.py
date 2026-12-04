@@ -67,6 +67,13 @@ def is_segmenter_available() -> bool:
     return _ensure_jieba()
 
 
+def clear_caches() -> None:
+    """清空分词器 LRU 缓存，减少常驻进程内存明文滞留。"""
+    tokenize_with_offsets.cache_clear()
+    word_boundaries.cache_clear()
+    pos_tokenize.cache_clear()
+
+
 def _is_cjk(ch: str) -> bool:
     return bool(ch) and ("\u3400" <= ch <= "\u4dbf" or "\u4e00" <= ch <= "\u9fff")
 
