@@ -9,8 +9,8 @@ $Src = Split-Path -Parent $PSScriptRoot
 $Target = Join-Path $env:USERPROFILE ".gemini\config\plugins\pii-masker"
 $DataDir = Join-Path $env:USERPROFILE ".gemini\antigravity\plugin_data\pii-masker"
 
-if (-not (Test-Path (Join-Path $Src "plugin.json"))) {
-    Write-Host "[错误] 未找到 plugin.json，请在项目根目录运行 install.bat。"
+if (-not (Test-Path (Join-Path $Src "agy_plugin\plugin.json"))) {
+    Write-Host "[错误] 未找到 agy_plugin\plugin.json，请在项目根目录运行 install.bat。"
     exit 1
 }
 
@@ -78,44 +78,11 @@ $PyDisplay = if ($SysPyArgs.Count -gt 0) { "$SysPyExe $($SysPyArgs -join ' ')" }
 Write-Host "[1/4] 检测到可用 Python：$PyDisplay"
 Write-Host "[2/4] 正在同步插件文件至：$Target"
 
-if (-not (Test-Path $Target)) {
-    New-Item -ItemType Directory -Path $Target -Force | Out-Null
-}
-
-& robocopy $Src $Target /E /R:2 /W:1 /NP /NFL /NDL `
-    /XD ".tmp" "out" "samples" "tests" "__pycache__" ".venv" ".venv-desktop" ".desktop_data" "venv" ".git" `
-    /XF "hook_debug.log" "REFACTOR_PLAN.md" "whitelist.json" "blacklist.json" "places.json" "desktop_state.json" "install.bat" "install.sh" "install.ps1" "*.pyc" "*.pyo" | Out-Null
-
-if ($LASTEXITCODE -ge 8) {
-    Write-Host "[错误] 文件同步失败，robocopy 退出码：$LASTEXITCODE"
+$DeployScript = Join-Path $Src "scripts\deploy_plugin.py"
+& $SysPyExe @SysPyArgs $DeployScript --source $Src --target $Target --data-dir $DataDir --platform windows
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[错误] 插件文件部署失败，退出码：$LASTEXITCODE"
     exit 1
-}
-
-$deprecatedRelPaths = @(
-    "piimask\handlers.py",
-    "piimask\rules.py",
-    "pre_invoc.cmd",
-    "hooks\pre_invoc.py",
-    "hooks\pre_invoc.cmd",
-    "hooks\post_invoc.cmd"
-)
-foreach ($rel in $deprecatedRelPaths) {
-    $full = Join-Path $Target $rel
-    if (Test-Path -LiteralPath $full) {
-        Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
-    }
-}
-
-$TargetWhitelist = Join-Path $Target "whitelist.json"
-$SrcWhitelist = Join-Path $Src "whitelist.json"
-if (-not (Test-Path $TargetWhitelist) -and (Test-Path $SrcWhitelist)) {
-    Copy-Item -Path $SrcWhitelist -Destination $TargetWhitelist -Force
-}
-
-$TargetBlacklist = Join-Path $Target "blacklist.json"
-$SrcBlacklist = Join-Path $Src "blacklist.json"
-if (-not (Test-Path $TargetBlacklist) -and (Test-Path $SrcBlacklist)) {
-    Copy-Item -Path $SrcBlacklist -Destination $TargetBlacklist -Force
 }
 
 Write-Host "[3/4] 正在创建独立虚拟环境并安装依赖（首次可能需要 1~2 分钟）..."
@@ -141,17 +108,9 @@ if ($LASTEXITCODE -ne 0) {
     }
 }
 
-Write-Host "[4/4] 正在写入本机插件路径配置..."
-$McpConfigPath = Join-Path $Target "mcp_config.json"
-try {
-    $RootFwd = $Target.Replace("\", "/")
-    $DataFwd = $DataDir.Replace("\", "/")
-    $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    $Content = [System.IO.File]::ReadAllText($McpConfigPath, $Utf8NoBom)
-    $Content = $Content.Replace('${PLUGIN_ROOT}', $RootFwd).Replace('${PLUGIN_DATA}', $DataFwd)
-    [System.IO.File]::WriteAllText($McpConfigPath, $Content, $Utf8NoBom)
-} catch {
-    Write-Host "[错误] 更新 mcp_config.json 失败：$($_.Exception.Message)"
+Write-Host "[4/4] 正在验证本机插件配置..."
+if (-not (Test-Path (Join-Path $Target "mcp_config.json")) -or -not (Test-Path (Join-Path $Target "hooks.json"))) {
+    Write-Host "[错误] 缺少本机插件配置文件（mcp_config.json / hooks.json）。"
     exit 1
 }
 

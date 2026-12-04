@@ -1,14 +1,13 @@
 ﻿<#
 .SYNOPSIS
-    将本地开发目录同步部署到 Antigravity 全局插件目录 (pii-masker)。
+    将本地开发目录按白名单同步部署到 Antigravity 全局插件目录 (pii-masker)。
 
 .DESCRIPTION
-    - 默认源目录为脚本上一级目录 （项目根目录）
-    - 默认目标目录为 "$env:USERPROFILE\.gemini\config\plugins\pii-masker"
-    - 排除开发/测试/临时产物：.tmp、out、samples、tests、__pycache__、.git、
-      hook_debug.log、REFACTOR_PLAN.md、*.pyc、*.pyo
-    - 严格保护目标目录已有的 whitelist.json 不被覆盖（仅在目标不存在时复制默认版）
-    - 同步后清理目标目录中残留的废弃 PreInvocation 旧钩子文件
+    委托 scripts/deploy_plugin.py 执行白名单部署：
+    - 校验源目录 agy_plugin/plugin.json
+    - 仅同步插件必需资产，绝不拷入 desktop/、docs/、tests/、scripts/ 等非插件文件
+    - 严格保护目标目录已有 whitelist.json / blacklist.json / places.json
+    - 展开目标 mcp_config.json 并清理老版本残留文件
 #>
 
 [CmdletBinding()]
@@ -30,134 +29,51 @@ if (-not $TargetDir) {
 }
 
 $SourceDir = (Resolve-Path -LiteralPath $SourceDir).Path
-
-if (-not (Test-Path -LiteralPath (Join-Path $SourceDir "plugin.json"))) {
-    throw "源目录无效，未找到 plugin.json: $SourceDir"
+$ManifestPath = Join-Path $SourceDir "agy_plugin\plugin.json"
+if (-not (Test-Path -LiteralPath $ManifestPath)) {
+    throw "源目录无效，未找到 agy_plugin\plugin.json: $SourceDir"
 }
 
-Write-Host "[sync_plugin] 源目录: $SourceDir"
-Write-Host "[sync_plugin] 目标目录: $TargetDir"
-if ($DryRun) {
-    Write-Host "[sync_plugin] 模式: DryRun（仅预览，不写入）" -ForegroundColor Yellow
-}
-
-if (-not $DryRun -and -not (Test-Path -LiteralPath $TargetDir)) {
-    New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
-}
-
-# 1. 使用 robocopy 同步有效插件文件（排除开发/测试目录及 whitelist.json / blacklist.json / places.json）
-$excludeDirs = @(
-    ".tmp",
-    "out",
-    "samples",
-    "tests",
-    "__pycache__",
-    ".venv",
-    ".venv-desktop",
-    ".desktop_data",
-    "venv",
-    ".git"
+$PyExe = $null
+$PyPrefixArgs = @()
+$candidates = @(
+    @{ Exe = (Join-Path $SourceDir ".venv-desktop\Scripts\python.exe"); Args = @() },
+    @{ Exe = (Join-Path $TargetDir ".venv\Scripts\python.exe"); Args = @() },
+    @{ Exe = "py"; Args = @("-3") },
+    @{ Exe = "python"; Args = @() }
 )
 
-$excludeFiles = @(
-    "hook_debug.log",
-    "REFACTOR_PLAN.md",
-    "whitelist.json",
-    "blacklist.json",
-    "places.json",
-    "desktop_state.json",
-    "*.pyc",
-    "*.pyo"
-)
-
-$roboArgs = @(
-    $SourceDir,
-    $TargetDir,
-    "/E",
-    "/R:2",
-    "/W:1",
-    "/NP",
-    "/NFL",
-    "/NDL",
-    "/XD"
-) + $excludeDirs + @(
-    "/XF"
-) + $excludeFiles
-
-if ($DryRun) {
-    $roboArgs += "/L"
-}
-
-& robocopy @roboArgs | Out-Null
-$rc = $LASTEXITCODE
-if ($rc -ge 8) {
-    throw "robocopy 同步失败，退出码: $rc"
-}
-Write-Host "[sync_plugin] 主体文件同步完成 (robocopy exit=$rc)"
-
-# 2. 保护目标目录已有 whitelist.json 与 blacklist.json（仅当目标不存在时复制默认版；places.json 严格只读不覆盖不删除）
-$srcWhitelist = Join-Path $SourceDir "whitelist.json"
-$dstWhitelist = Join-Path $TargetDir "whitelist.json"
-if (Test-Path -LiteralPath $dstWhitelist) {
-    Write-Host "[sync_plugin] 已保留目标目录现有 whitelist.json（未覆盖）" -ForegroundColor Green
-} elseif (Test-Path -LiteralPath $srcWhitelist) {
-    if ($DryRun) {
-        Write-Host "[sync_plugin] [DryRun] 目标缺少 whitelist.json，将复制默认版"
-    } else {
-        Copy-Item -LiteralPath $srcWhitelist -Destination $dstWhitelist -Force
-        Write-Host "[sync_plugin] 目标缺少 whitelist.json，已初始化复制默认版" -ForegroundColor Cyan
-    }
-}
-
-$srcBlacklist = Join-Path $SourceDir "blacklist.json"
-$dstBlacklist = Join-Path $TargetDir "blacklist.json"
-if (Test-Path -LiteralPath $dstBlacklist) {
-    Write-Host "[sync_plugin] 已保留目标目录现有 blacklist.json（未覆盖）" -ForegroundColor Green
-} elseif (Test-Path -LiteralPath $srcBlacklist) {
-    if ($DryRun) {
-        Write-Host "[sync_plugin] [DryRun] 目标缺少 blacklist.json，将复制默认版"
-    } else {
-        Copy-Item -LiteralPath $srcBlacklist -Destination $dstBlacklist -Force
-        Write-Host "[sync_plugin] 目标缺少 blacklist.json，已初始化复制默认版" -ForegroundColor Cyan
-    }
-}
-
-# 3. 清理目标目录中残留的废弃旧钩子文件与调试日志
-$deprecatedRelPaths = @(
-    "piimask\handlers.py",
-    "piimask\rules.py",
-    "pre_invoc.cmd",
-    "hooks\pre_invoc.py",
-    "hooks\pre_invoc.cmd",
-    "hooks\post_invoc.cmd",
-    "hook_debug.log"
-)
-
-foreach ($rel in $deprecatedRelPaths) {
-    $full = Join-Path $TargetDir $rel
-    if (Test-Path -LiteralPath $full) {
-        if ($DryRun) {
-            Write-Host "[sync_plugin] [DryRun] 将删除废弃文件: $full"
+foreach ($cand in $candidates) {
+    $exe = $cand.Exe
+    $prefix = $cand.Args
+    try {
+        if ($exe -like "*\*") {
+            if (-not (Test-Path -LiteralPath $exe)) { continue }
         } else {
-            Remove-Item -LiteralPath $full -Force
-            Write-Host "[sync_plugin] 已清理废弃文件: $rel" -ForegroundColor DarkYellow
+            if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { continue }
         }
+        & $exe @prefix -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)" *> $null
+        if ($LASTEXITCODE -eq 0) {
+            $PyExe = $exe
+            $PyPrefixArgs = $prefix
+            break
+        }
+    } catch {
+        continue
     }
 }
 
-# 4. 展开目标目录 mcp_config.json 中的模板占位符（Antigravity 加载器不会自动展开 ${PLUGIN_ROOT}/${PLUGIN_DATA}）
-$dstMcpConfig = Join-Path $TargetDir "mcp_config.json"
-if (Test-Path -LiteralPath $dstMcpConfig) {
-    $pluginRootSlash = $TargetDir.Replace("\", "/")
-    $pluginDataSlash = (Join-Path $env:USERPROFILE ".gemini\antigravity\plugin_data\pii-masker").Replace("\", "/")
-    if ($DryRun) {
-        Write-Host "[sync_plugin] [DryRun] 将展开 mcp_config.json 占位符 -> $pluginRootSlash"
-    } else {
-        $rawCfg = Get-Content -LiteralPath $dstMcpConfig -Raw -Encoding UTF8
-        $resolvedCfg = $rawCfg.Replace('${PLUGIN_ROOT}', $pluginRootSlash).Replace('${PLUGIN_DATA}', $pluginDataSlash)
-        [System.IO.File]::WriteAllText($dstMcpConfig, $resolvedCfg, (New-Object System.Text.UTF8Encoding($false)))
-        Write-Host "[sync_plugin] 已将目标 mcp_config.json 中的模板路径展开为本机绝对路径" -ForegroundColor Cyan
-    }
+if (-not $PyExe) {
+    throw "未找到 Python 3.9+ 解释器，无法运行 scripts\deploy_plugin.py"
 }
 
-Write-Host "[sync_plugin] 全部完成。" -ForegroundColor Green
+$deployScript = Join-Path $SourceDir "scripts\deploy_plugin.py"
+$deployArgs = @($deployScript, "--source", $SourceDir, "--target", $TargetDir, "--platform", "windows")
+if ($DryRun) {
+    $deployArgs += "--dry-run"
+}
+
+& $PyExe @PyPrefixArgs @deployArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "deploy_plugin.py 执行失败，退出码: $LASTEXITCODE"
+}
