@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 from typing import Optional
@@ -62,8 +63,15 @@ def _try_ooxml_fast_path(src: Path, target_ext: str, dst: Path) -> bool:
     return False
 
 
-def _try_windows_com(src: Path, target_ext: str, dst: Path, timeout: int = _DEFAULT_TIMEOUT) -> bool:
-    """Windows 下通过无窗口 PowerShell 调用本机 WPS COM 或 Microsoft Office COM 静默转换。"""
+def _try_windows_com(
+    src: Path,
+    target_ext: str,
+    dst: Path,
+    timeout: int = _DEFAULT_TIMEOUT,
+    retries: int = 1,
+    retry_delay: float = 1.0,
+) -> bool:
+    """Windows 下通过无窗口 PowerShell 调用本机 WPS COM 或 Microsoft Office COM 静默转换（含瞬时故障重试）。"""
     if sys.platform != "win32":
         return False
 
@@ -148,18 +156,33 @@ try {
     env["PII_CONV_SRC"] = str(src.resolve())
     env["PII_CONV_DST"] = str(dst.resolve())
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    try:
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=env,
-            creationflags=creationflags,
-        )
-        return res.returncode == 0 and dst.is_file() and dst.stat().st_size > 0
-    except Exception:
-        return False
+    attempts = max(0, int(retries)) + 1
+    for attempt in range(attempts):
+        if attempt > 0:
+            try:
+                if dst.exists():
+                    dst.unlink()
+            except OSError:
+                pass
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=env,
+                creationflags=creationflags,
+            )
+            if res.returncode == 0 and dst.is_file() and dst.stat().st_size > 0:
+                return True
+            if res.returncode == 2:
+                # 确认未安装可用的 WPS / Office COM，无需重试
+                return False
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        if attempt + 1 < attempts and retry_delay > 0:
+            time.sleep(retry_delay)
+    return False
 
 
 def _try_linux_wps_rpc(src: Path, target_ext: str, dst: Path) -> bool:

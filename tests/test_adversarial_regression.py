@@ -1017,6 +1017,67 @@ class TestAdversarialRegression(unittest.TestCase):
         ok_e = ok_s + len("Beijing Huayuan Technology")
         self.assertEqual(_clean_entity_span(bad_txt, ok_s, ok_e, "ORG"), (ok_s, ok_e, "ORG"))
 
+    def test_14_office_bridge_windows_com_retry(self):
+        import subprocess
+        from types import SimpleNamespace
+        from piimask import office_bridge
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            src = td_p / "sample.doc"
+            src.write_bytes(b"dummy-doc")
+
+            # 1) Transient returncode=1 on first attempt -> succeeds on second attempt
+            dst1 = td_p / "out1.docx"
+            calls1 = []
+
+            def fake_run_transient(cmd, **kwargs):
+                calls1.append(cmd)
+                if len(calls1) == 1:
+                    return SimpleNamespace(returncode=1)
+                dst1.write_bytes(b"ok-docx")
+                return SimpleNamespace(returncode=0)
+
+            with (
+                patch.object(office_bridge.sys, "platform", "win32"),
+                patch.object(office_bridge.subprocess, "run", side_effect=fake_run_transient),
+                patch.object(office_bridge.time, "sleep") as mock_sleep,
+            ):
+                self.assertTrue(office_bridge._try_windows_com(src, ".docx", dst1))
+                self.assertEqual(len(calls1), 2)
+                self.assertEqual(mock_sleep.call_count, 1)
+
+            # 2) returncode=2 (no COM installed) -> immediate failure without retry/sleep
+            dst2 = td_p / "out2.docx"
+            with (
+                patch.object(office_bridge.sys, "platform", "win32"),
+                patch.object(office_bridge.subprocess, "run", return_value=SimpleNamespace(returncode=2)) as mock_run2,
+                patch.object(office_bridge.time, "sleep") as mock_sleep2,
+            ):
+                self.assertFalse(office_bridge._try_windows_com(src, ".docx", dst2))
+                self.assertEqual(mock_run2.call_count, 1)
+                self.assertEqual(mock_sleep2.call_count, 0)
+
+            # 3) TimeoutExpired on first attempt -> succeeds on second attempt
+            dst3 = td_p / "out3.docx"
+            calls3 = []
+
+            def fake_run_timeout(cmd, **kwargs):
+                calls3.append(cmd)
+                if len(calls3) == 1:
+                    raise subprocess.TimeoutExpired(cmd=cmd, timeout=25)
+                dst3.write_bytes(b"ok-docx")
+                return SimpleNamespace(returncode=0)
+
+            with (
+                patch.object(office_bridge.sys, "platform", "win32"),
+                patch.object(office_bridge.subprocess, "run", side_effect=fake_run_timeout),
+                patch.object(office_bridge.time, "sleep") as mock_sleep3,
+            ):
+                self.assertTrue(office_bridge._try_windows_com(src, ".docx", dst3))
+                self.assertEqual(len(calls3), 2)
+                self.assertEqual(mock_sleep3.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
