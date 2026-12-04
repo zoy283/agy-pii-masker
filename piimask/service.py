@@ -8,13 +8,12 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import segmenter
-from .blacklist import load_blacklist
 from .engine import Masker
 from .handlers import ALL_EXTS, FileResult, looks_binary, process
 from .ner import NERDetector
 from .rules import TYPES, is_token, make_literal_finders
 from .vault import Vault, atomic_replace
-from .whitelist import add_word as add_whitelist_word, load_whitelist
+from .wordlist import add_whitelist_word, load_blacklist, load_whitelist
 
 
 def mask_file_atomic(

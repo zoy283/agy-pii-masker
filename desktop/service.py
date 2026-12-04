@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, TypeVar
 
 from piimask import restore_service, session as _session
-from piimask.blacklist import load_blacklist, save_blacklist
 from piimask.engine import Masker, iter_tokens
 from piimask.ner import is_ner_available
 from piimask.restore_service import restore_file_guarded
@@ -33,7 +32,7 @@ from piimask.session import (
     record_recent_restored,
 )
 from piimask.vault import Vault, atomic_replace, file_lock
-from piimask.whitelist import load_whitelist, save_whitelist
+from piimask.wordlist import load_blacklist, load_whitelist, save_blacklist, save_whitelist
 
 MAX_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB
 _T = TypeVar("_T")

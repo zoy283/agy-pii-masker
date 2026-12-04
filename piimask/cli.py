@@ -12,7 +12,7 @@ import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import __version__
-from .blacklist import load_blacklist
+from .wordlist import load_blacklist
 from .engine import Masker, count_tokens
 from .handlers import ALL_EXTS, FileResult, extract_all_text, output_name, process
 from .ner import is_ner_available

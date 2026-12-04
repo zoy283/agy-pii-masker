@@ -534,7 +534,7 @@ class Masker:
             self.whitelist = {str(w).strip() for w in whitelist if str(w).strip()}
         else:
             try:
-                from .whitelist import load_whitelist
+                from .wordlist import load_whitelist
                 self.whitelist = load_whitelist()
             except Exception:
                 self.whitelist = set()

@@ -33,11 +33,6 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT))
 
-from piimask.blacklist import (
-    add_word as add_blacklist_word,
-    load_blacklist,
-    remove_word as remove_blacklist_word,
-)
 from piimask.handlers import (
     ALL_EXTS,
     DOCX_EXTS,
@@ -66,7 +61,14 @@ from piimask.session import (
     update_shared_state,
 )
 from piimask.vault import Vault
-from piimask.whitelist import add_word, load_whitelist, remove_word
+from piimask.wordlist import (
+    add_blacklist_word,
+    add_whitelist_word,
+    load_blacklist,
+    load_whitelist,
+    remove_blacklist_word,
+    remove_whitelist_word,
+)
 
 APP_URI = "ui://pii-masker/app.html"
 APP_MIME = "text/html;profile=mcp-app"
@@ -743,12 +745,12 @@ def _handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         if name == "app_whitelist_add":
             word = str(args.get("word", "")).strip()
             wl_path = _get_whitelist_path()
-            added = add_word(word, wl_path)
+            added = add_whitelist_word(word, wl_path)
             return _tool_ok("ok", {"added": added, "whitelist": sorted(load_whitelist(wl_path))})
         if name == "app_whitelist_remove":
             word = str(args.get("word", "")).strip()
             wl_path = _get_whitelist_path()
-            removed = remove_word(word, wl_path)
+            removed = remove_whitelist_word(word, wl_path)
             return _tool_ok("ok", {"removed": removed, "whitelist": sorted(load_whitelist(wl_path))})
         if name == "app_blacklist_add":
             word = str(args.get("word", "")).strip()

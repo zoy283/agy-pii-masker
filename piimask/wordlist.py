@@ -102,3 +102,62 @@ def remove_wordlist_word(word: str, path: Path, legacy_key: str) -> bool:
         current.remove(w)
         save_wordlist(current, path)
         return True
+
+
+def _resolve_typed_path(path: Optional[str | Path], env_var: str, filename: str) -> Path:
+    return Path(path) if path else resolve_wordlist_path(
+        env_var,
+        filename,
+        global_dir=GLOBAL_PLUGIN_DIR,
+        local_dir=LOCAL_DIR,
+    )
+
+
+def get_default_whitelist_path() -> Path:
+    """获取默认白名单存储路径（环境变量 > 全局插件目录 > 本地目录）。"""
+    return _resolve_typed_path(None, "PII_MASKER_WHITELIST_PATH", "whitelist.json")
+
+
+def load_whitelist(path: Optional[str | Path] = None) -> Set[str]:
+    """读取白名单集合（返回去除首尾空白的词条集合）。"""
+    return load_wordlist(_resolve_typed_path(path, "PII_MASKER_WHITELIST_PATH", "whitelist.json"), "whitelist")
+
+
+def save_whitelist(words: Iterable[str], path: Optional[str | Path] = None) -> None:
+    """持久化保存白名单（纯扁平 JSON 数组）。"""
+    save_wordlist(words, _resolve_typed_path(path, "PII_MASKER_WHITELIST_PATH", "whitelist.json"))
+
+
+def add_whitelist_word(word: str, path: Optional[str | Path] = None) -> bool:
+    """向白名单添加词条，返回是否为新添加。"""
+    return add_wordlist_word(word, _resolve_typed_path(path, "PII_MASKER_WHITELIST_PATH", "whitelist.json"), "whitelist")
+
+
+def remove_whitelist_word(word: str, path: Optional[str | Path] = None) -> bool:
+    """从白名单移除词条，返回是否存在并已移除。"""
+    return remove_wordlist_word(word, _resolve_typed_path(path, "PII_MASKER_WHITELIST_PATH", "whitelist.json"), "whitelist")
+
+
+def get_default_blacklist_path() -> Path:
+    """获取默认黑名单存储路径（环境变量 > 全局插件目录 > 本地目录）。"""
+    return _resolve_typed_path(None, "PII_MASKER_BLACKLIST_PATH", "blacklist.json")
+
+
+def load_blacklist(path: Optional[str | Path] = None) -> Set[str]:
+    """读取黑名单集合（返回去除首尾空白的非空词条集合）。"""
+    return load_wordlist(_resolve_typed_path(path, "PII_MASKER_BLACKLIST_PATH", "blacklist.json"), "blacklist")
+
+
+def save_blacklist(words: Iterable[str], path: Optional[str | Path] = None) -> None:
+    """持久化保存黑名单（纯扁平 JSON 数组，带跨进程写锁与原子替换）。"""
+    save_wordlist(words, _resolve_typed_path(path, "PII_MASKER_BLACKLIST_PATH", "blacklist.json"))
+
+
+def add_blacklist_word(word: str, path: Optional[str | Path] = None) -> bool:
+    """向黑名单添加词条，返回是否为新添加。"""
+    return add_wordlist_word(word, _resolve_typed_path(path, "PII_MASKER_BLACKLIST_PATH", "blacklist.json"), "blacklist")
+
+
+def remove_blacklist_word(word: str, path: Optional[str | Path] = None) -> bool:
+    """从黑名单移除词条，返回是否存在并已移除。"""
+    return remove_wordlist_word(word, _resolve_typed_path(path, "PII_MASKER_BLACKLIST_PATH", "blacklist.json"), "blacklist")
