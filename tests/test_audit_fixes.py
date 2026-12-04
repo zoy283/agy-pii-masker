@@ -30,8 +30,8 @@ from piimask.cli import cmd_restore
 from piimask.engine import Masker
 from piimask.handlers import FileResult, extract_all_text, process
 from piimask.ner import NERDetector
-from piimask.restore_service import file_needs_restore, restore_file_to_dir
-from piimask.service import PrivacyService
+from piimask.restore_service import file_needs_restore, restore_file_guarded, restore_file_to_dir
+from piimask.service import PrivacyService, apply_ner_review, mask_managed_file
 from piimask.vault import Vault
 
 
@@ -485,6 +485,156 @@ class TestAuditFixes(unittest.TestCase):
             self.assertIn(r"piimask\rules.py", content)
         self.assertIn("piimask/handlers.py", inst_sh)
         self.assertIn("piimask/rules.py", inst_sh)
+
+    # ------------------------------------------------------------------
+    # 6. 精准服务层收敛：mask_managed_file / apply_ner_review / restore_file_guarded
+    # ------------------------------------------------------------------
+    def test_service_layer_convergence_use_cases(self) -> None:
+        from piimask.blacklist import save_blacklist
+        from piimask.whitelist import load_whitelist, save_whitelist
+
+        data_dir = self.base / "conv_data"
+        masked_dir = data_dir / "masked"
+        restored_dir = data_dir / "restored"
+        vault_path = data_dir / "vault.json"
+        wl_path = data_dir / "whitelist.json"
+        bl_path = data_dir / "blacklist.json"
+        masked_dir.mkdir(parents=True)
+
+        save_whitelist(["白名单熟词有限公司"], wl_path)
+        save_blacklist(["项目代号Alpha"], bl_path)
+
+        src = self.base / "contract.txt"
+        src.write_text(
+            "甲方：白名单熟词有限公司；联系人：张三，手机13812345678；代号：项目代号Alpha。\n",
+            encoding="utf-8",
+        )
+
+        # 6a. mask_managed_file 统一执行白名单/黑名单/脱敏 + 缓存清理
+        segmenter.tokenize_with_offsets("预热分词缓存的测试文本")
+        self.assertGreater(segmenter.tokenize_with_offsets.cache_info().currsize, 0)
+        item = mask_managed_file(
+            src,
+            vault_path=vault_path,
+            masked_dir=masked_dir,
+            whitelist_path=wl_path,
+            blacklist_path=bl_path,
+        )
+        self.assertEqual(segmenter.tokenize_with_offsets.cache_info().currsize, 0)
+        self.assertEqual(NERDetector._infer_chunk_cached.cache_info().currsize, 0)
+        masked_file = Path(item["maskedPath"])
+        self.assertTrue(masked_file.is_file())
+        masked_txt = masked_file.read_text(encoding="utf-8")
+        self.assertIn("白名单熟词有限公司", masked_txt)
+        self.assertIn("[[CUSTOM_1]]", masked_txt)
+        self.assertIn("[[NAME_1]]", masked_txt)
+        self.assertIn("[[PHONE_1]]", masked_txt)
+        self.assertIn("白名单熟词有限公司", item["whitelisted"])
+
+        # 追加一段含可二次补脱敏实体的文本，模拟 NER 复核（覆盖 Desktop actions 与 MCP kwargs 两种形态）
+        masked_file.write_text(
+            masked_txt + "补充单位：杭州新锐科技有限公司；放行词：参考公司；忽略词：备忘实体。\n",
+            encoding="utf-8",
+        )
+        item["nerAlerts"] = [
+            {"type": "ORG", "label": "单位", "value": "杭州新锐科技有限公司"},
+            {"type": "ORG", "label": "单位", "value": "参考公司"},
+            {"type": "ORG", "label": "单位", "value": "备忘实体"},
+            {"type": "ORG", "label": "单位", "value": "遗留实体"},
+        ]
+        item["pendingReview"] = True
+
+        # Desktop actions dict 形态
+        updated_dsk = apply_ner_review(
+            item,
+            masked_dir=masked_dir,
+            vault_path=vault_path,
+            whitelist_path=wl_path,
+            actions={
+                "ignore": [{"type": "ORG", "value": "备忘实体"}],
+                "whitelist": ["参考公司"],
+                "mask": [{"type": "ORG", "value": "杭州新锐科技有限公司"}],
+            },
+        )
+        self.assertGreater(updated_dsk["maskedCount"], item["maskedCount"])
+        self.assertIn("参考公司", updated_dsk["whitelisted"])
+        self.assertIn("参考公司", load_whitelist(wl_path))
+        self.assertEqual([a["value"] for a in updated_dsk["nerAlerts"]], ["遗留实体"])
+        self.assertTrue(updated_dsk["pendingReview"])
+        self.assertNotIn("杭州新锐科技有限公司", masked_file.read_text(encoding="utf-8"))
+
+        # MCP kwargs 形态（confirm_all=True）
+        masked_file.write_text(
+            masked_file.read_text(encoding="utf-8") + "另一主体：杭州清零科技有限公司。\n",
+            encoding="utf-8",
+        )
+        updated_mcp = apply_ner_review(
+            updated_dsk,
+            masked_dir=masked_dir,
+            vault_path=vault_path,
+            whitelist_path=wl_path,
+            mask_values=[{"type": "ORG", "value": "杭州清零科技有限公司"}],
+            confirm_all=True,
+        )
+        self.assertEqual(updated_mcp["nerAlerts"], [])
+        self.assertFalse(updated_mcp["pendingReview"])
+        self.assertNotIn("杭州清零科技有限公司", masked_file.read_text(encoding="utf-8"))
+
+        # 6c. restore_file_guarded：跳过无命中文件 + 0命中新建清理/已有保留 + 正常还原
+        vault = Vault.load_locked(vault_path)
+        clean_src = self.base / "clean_doc.txt"
+        clean_src.write_text("无任何占位符或混淆名。\n", encoding="utf-8")
+        skip_res = restore_file_guarded(clean_src, vault, restored_dir, vault_path=vault_path)
+        self.assertTrue(skip_res["skipped"])
+        self.assertFalse(restored_dir.exists())
+
+        # 验证 0 处有效还原时清理新建空文件，但保留已存在文件
+        restored_dir.mkdir(parents=True)
+        existing_out = restored_dir / "existing_keep_已还原.txt"
+        existing_out.write_text("已有历史文件不得误删", encoding="utf-8")
+        phantom_new = restored_dir / "new_zero_已还原.txt"
+
+        with (
+            patch("piimask.restore_service.file_needs_restore", return_value=True),
+            patch(
+                "piimask.restore_service.restore_file_to_dir",
+                side_effect=lambda *a, **kw: (
+                    phantom_new.write_text("zero", encoding="utf-8"),
+                    {
+                        "restoredPath": str(phantom_new),
+                        "restoredCount": 0,
+                        "filenameRestored": False,
+                        "missingCount": 0,
+                        "missingTokens": [],
+                    },
+                )[1],
+            ),
+        ):
+            zero_res = restore_file_guarded(clean_src, vault, restored_dir)
+        self.assertTrue(zero_res["skipped"])
+        self.assertFalse(phantom_new.exists())
+
+        with (
+            patch("piimask.restore_service.file_needs_restore", return_value=True),
+            patch(
+                "piimask.restore_service.restore_file_to_dir",
+                return_value={
+                    "restoredPath": str(existing_out),
+                    "restoredCount": 0,
+                    "filenameRestored": False,
+                    "missingCount": 0,
+                    "missingTokens": [],
+                },
+            ),
+        ):
+            zero_existing = restore_file_guarded(clean_src, vault, restored_dir)
+        self.assertTrue(zero_existing["skipped"])
+        self.assertTrue(existing_out.is_file())
+
+        ok_res = restore_file_guarded(masked_file, vault, restored_dir, vault_path=vault_path)
+        self.assertFalse(ok_res["skipped"])
+        self.assertGreaterEqual(ok_res["restoredCount"], 4)
+        self.assertIn("杭州新锐科技有限公司", Path(ok_res["restoredPath"]).read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

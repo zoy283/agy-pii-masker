@@ -33,32 +33,26 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT))
 
-from piimask import segmenter
 from piimask.blacklist import (
     add_word as add_blacklist_word,
     load_blacklist,
     remove_word as remove_blacklist_word,
 )
-from piimask.engine import Masker
 from piimask.handlers import (
     ALL_EXTS,
     DOCX_EXTS,
     PDF_EXTS,
     PPTX_EXTS,
     XLSX_EXTS,
-    FileResult,
     extract_all_text,
     looks_binary,
-    process,
 )
-from piimask.ner import NERDetector, is_ner_available
+from piimask.ner import is_ner_available
 from piimask.restore_service import (
-    file_needs_restore,
     resolve_restored_filename,
-    restore_file_to_dir,
+    restore_file_guarded,
 )
-from piimask.rules import TYPES, make_literal_finders
-from piimask.service import mask_file_atomic
+from piimask.service import apply_ner_review, mask_managed_file
 from piimask.session import (
     cleanup_stale_data,
     clear_recent_restored,
@@ -274,17 +268,6 @@ def _get_blacklist_path() -> Optional[Path]:
     return Path(env_path) if env_path else None
 
 
-def _clear_memory_caches() -> None:
-    try:
-        NERDetector.clear_cache()
-    except Exception:
-        pass
-    try:
-        segmenter.clear_caches()
-    except Exception:
-        pass
-
-
 def _safe_basename(filename: str) -> str:
     name = os.path.basename(filename.replace("\\", "/")).strip()
     return name or "untitled.txt"
@@ -377,62 +360,21 @@ def _handle_mask_upload(args: Dict[str, Any]) -> Dict[str, Any]:
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
         raise ValueError(f"文件超过 20MB 限制（当前 {len(raw_bytes) / 1048576:.1f} MB）")
 
-    wl = load_whitelist(_get_whitelist_path())
-    bl = load_blacklist(_get_blacklist_path())
     masked_dir = get_masked_dir()
-
     with tempfile.TemporaryDirectory(prefix="piimask_up_") as tmpdir:
         tmp_src = Path(tmpdir) / raw_name
         tmp_src.write_bytes(raw_bytes)
-
-        try:
-            with Vault.locked(get_shared_vault_path()) as vault:
-                masked_name = vault.register_file(str(tmp_src))
-                dst_path = masked_dir / masked_name
-                res = mask_file_atomic(
-                    tmp_src,
-                    dst_path,
-                    vault,
-                    whitelist=wl,
-                    blacklist=bl,
-                    use_ner=True,
-                    audit_ner=True,
-                    use_vault_terms=True,
-                )
-        finally:
-            _clear_memory_caches()
-
-    wl_vals = sorted({val for _, val in (res.whitelisted or [])})
-    seen_alert_vals: set[str] = set()
-    ner_alerts: List[Dict[str, str]] = []
-    for t, v in res.ner_alerts or []:
-        val = str(v).strip()
-        ent_type = str(t).strip().upper() or "ORG"
-        if not val or val in bl or (val in wl and val not in bl) or val in seen_alert_vals:
-            continue
-        seen_alert_vals.add(val)
-        ner_alerts.append(
-            {
-                "type": ent_type,
-                "label": TYPES.get(ent_type, ent_type),
-                "value": val,
-            }
+        item = mask_managed_file(
+            tmp_src,
+            vault_path=get_shared_vault_path(),
+            masked_dir=masked_dir,
+            whitelist_path=_get_whitelist_path(),
+            blacklist_path=_get_blacklist_path(),
+            display_name=raw_name,
         )
 
-    item = {
-        "origName": raw_name,
-        "maskedName": masked_name,
-        "maskedPath": str(dst_path).replace("\\", "/"),
-        "resourceUri": f"{MASKED_URI_PREFIX}{masked_name}",
-        "size": len(raw_bytes),
-        "maskedCount": res.total,
-        "stats": res.stats,
-        "whitelisted": wl_vals,
-        "notes": res.notes,
-        "residualCount": len(res.residual),
-        "nerAlerts": ner_alerts,
-        "pendingReview": len(ner_alerts) > 0,
-    }
+    masked_name = str(item["maskedName"])
+    item["resourceUri"] = f"{MASKED_URI_PREFIX}{masked_name}"
 
     # 仅按 masked_name 缓存脱敏元数据供 app_resolve_ner_alerts 查询，不作为全局挂载清单推给其他会话
     def _save_meta(state: Dict[str, Any]) -> None:
@@ -480,88 +422,16 @@ def _handle_resolve_ner_alerts(args: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(item, dict):
         raise ValueError(f"未找到待复核的脱敏文件: {masked_name}")
 
-    masked_dir = get_masked_dir().resolve()
-    masked_path = Path(str(item.get("maskedPath", ""))).resolve()
-    try:
-        masked_path.relative_to(masked_dir)
-    except ValueError as exc:
-        raise ValueError("非法的脱敏文件路径。") from exc
-    if not masked_path.is_file():
-        raise FileNotFoundError(f"脱敏副本不存在: {masked_name}")
-
-    wl_path = _get_whitelist_path()
-    handled_values: set[str] = set()
-
-    # 1) 白名单放行
-    wl_existing = set(item.get("whitelisted") or [])
-    if isinstance(whitelist_values, list):
-        for w in whitelist_values:
-            val = str(w).strip()
-            if val:
-                add_word(val, wl_path)
-                handled_values.add(val)
-                wl_existing.add(val)
-    item["whitelisted"] = sorted(wl_existing)
-
-    # 2) 忽略项
-    if isinstance(ignore_values, list):
-        for v in ignore_values:
-            val = str(v).strip()
-            if val:
-                handled_values.add(val)
-
-    # 3) 二次补脱敏（直接作用于 masked/<masked_name>，原子替换，不依赖原件）
-    entities: List[tuple[str, str]] = []
-    if isinstance(mask_values, list):
-        for entry in mask_values:
-            if isinstance(entry, dict):
-                val = str(entry.get("value", "")).strip()
-                ent_type = str(entry.get("type", "ORG")).strip().upper() or "ORG"
-            elif isinstance(entry, str):
-                val = entry.strip()
-                ent_type = "ORG"
-            else:
-                continue
-            if val:
-                entities.append((ent_type, val))
-                handled_values.add(val)
-
-    if entities:
-        wl = load_whitelist(wl_path) - {v for _, v in entities}
-        extra_finders = make_literal_finders(entities)
-        try:
-            with Vault.locked(get_shared_vault_path()) as vault:
-                res = mask_file_atomic(
-                    masked_path,
-                    masked_path,
-                    vault,
-                    whitelist=wl,
-                    blacklist=None,
-                    use_ner=False,
-                    audit_ner=False,
-                    use_vault_terms=False,
-                    extra_rules=extra_finders,
-                )
-        finally:
-            _clear_memory_caches()
-
-        item["maskedCount"] = int(item.get("maskedCount", 0)) + int(res.total)
-        stats = dict(item.get("stats") or {})
-        for k, v in (res.stats or {}).items():
-            stats[k] = int(stats.get(k, 0)) + int(v)
-        item["stats"] = stats
-
-    # 4) 更新待复核列表与挂入状态
-    remaining = [
-        a for a in (item.get("nerAlerts") or [])
-        if isinstance(a, dict) and str(a.get("value", "")).strip() not in handled_values
-    ]
-    if confirm_attach:
-        item["nerAlerts"] = []
-        item["pendingReview"] = False
-    else:
-        item["nerAlerts"] = remaining
-        item["pendingReview"] = len(remaining) > 0
+    item = apply_ner_review(
+        item,
+        masked_dir=get_masked_dir(),
+        vault_path=get_shared_vault_path(),
+        whitelist_path=_get_whitelist_path(),
+        mask_values=mask_values,
+        whitelist_values=whitelist_values,
+        ignore_values=ignore_values,
+        confirm_all=confirm_attach,
+    )
 
     def _update_item(latest_state: Dict[str, Any]) -> None:
         fm = latest_state.get("file_meta")
@@ -612,53 +482,23 @@ def _handle_restore_upload(args: Dict[str, Any]) -> Dict[str, Any]:
         tmp_src = Path(tmpdir) / raw_name
         tmp_src.write_bytes(raw_bytes)
 
-        if not file_needs_restore(tmp_src, vault, include_body_filenames=True):
-            return {
-                "inputName": raw_name,
-                "restoredName": "",
-                "restoredPath": "",
-                "restoredCount": 0,
-                "missingCount": 0,
-                "missingTokens": [],
-                "filenameRestored": False,
-                "skipped": True,
-                "restoredDir": str(restored_dir).replace("\\", "/"),
-                "recentRestored": _state_payload()["recentRestored"],
-            }
-
-        existed_before = {p.name.lower() for p in restored_dir.iterdir() if p.is_file()}
-        result = restore_file_to_dir(
+        result = restore_file_guarded(
             tmp_src,
             vault,
             restored_dir,
             input_name=raw_name,
             overwrite=True,
             vault_path=get_shared_vault_path(),
+            include_body_filenames=True,
         )
 
-    if result["restoredCount"] == 0 and not result.get("filenameRestored"):
-        # 双重兜底：若实际还原 0 处且未改名，清理新落盘的无意义文件，不写入 recent_restored
-        dst = Path(result["restoredPath"])
-        if dst.name.lower() not in existed_before and dst.is_file():
-            try:
-                dst.unlink()
-            except OSError:
-                pass
-        return {
-            "inputName": raw_name,
-            "restoredName": "",
-            "restoredPath": "",
-            "restoredCount": 0,
-            "missingCount": int(result.get("missingCount", 0)),
-            "missingTokens": list(result.get("missingTokens") or []),
-            "filenameRestored": False,
-            "skipped": True,
-            "restoredDir": str(restored_dir).replace("\\", "/"),
-            "recentRestored": _state_payload()["recentRestored"],
-        }
+    if result.get("skipped"):
+        result.pop("skipReason", None)
+        result["recentRestored"] = _state_payload()["recentRestored"]
+        return result
 
+    result.pop("skipReason", None)
     recent = record_recent_restored(result, source="manual")
-    result["skipped"] = False
     result["recentRestored"] = [
         r for r in recent if os.path.isfile(r.get("restoredPath", ""))
     ]

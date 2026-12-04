@@ -29,7 +29,7 @@ if str(PLUGIN_ROOT) not in sys.path:
 
 from piimask.engine import Masker
 from piimask.handlers import ALL_EXTS, PDF_EXTS, looks_binary
-from piimask.restore_service import file_needs_restore, restore_file_to_dir
+from piimask.restore_service import restore_file_guarded
 from piimask.session import (
     get_masked_dir,
     get_restored_dir,
@@ -538,30 +538,23 @@ def _bypass_restore_files(
         if not _is_supported_file(cand):
             continue
 
-        pre_existing = (
-            {p.name.lower() for p in restored_dir.iterdir() if p.is_file()}
-            if restored_dir.is_dir()
-            else set()
-        )
         try:
-            if not file_needs_restore(cand, vault, require_masked_filename=True):
-                continue
-            info = restore_file_to_dir(
-                cand, vault, restored_dir, overwrite=True, vault_path=get_shared_vault_path()
+            info = restore_file_guarded(
+                cand,
+                vault,
+                restored_dir,
+                overwrite=True,
+                vault_path=get_shared_vault_path(),
+                require_masked_filename=True,
             )
         except Exception:
             continue
 
-        # 双重防线：0 处还原且文件名未发生实质还原时，清理新建无意义产物并跳过记录/重定向
-        if int(info.get("restoredCount", 0)) == 0 and not bool(info.get("filenameRestored", False)):
-            out_path = Path(str(info.get("restoredPath") or ""))
-            if out_path.name and out_path.name.lower() not in pre_existing and out_path.is_file():
-                try:
-                    out_path.unlink()
-                except Exception:
-                    pass
+        if info.get("skipped"):
             continue
 
+        info.pop("skipped", None)
+        info.pop("skipReason", None)
         try:
             record_recent_restored(info, source="auto")
         except Exception:

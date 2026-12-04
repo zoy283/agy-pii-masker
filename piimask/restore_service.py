@@ -24,6 +24,7 @@ from .vault import Vault
 __all__ = [
     "resolve_restored_filename",
     "restore_file_to_dir",
+    "restore_file_guarded",
     "file_needs_restore",
 ]
 
@@ -360,3 +361,78 @@ def file_needs_restore(
         return True
 
     return False
+
+
+def restore_file_guarded(
+    src_path: str | Path,
+    vault: Vault,
+    restored_dir: str | Path,
+    *,
+    input_name: Optional[str] = None,
+    overwrite: bool = True,
+    vault_path: Optional[str | Path] = None,
+    require_masked_filename: bool = False,
+    include_body_filenames: bool = False,
+) -> Dict[str, Any]:
+    """统一受保护还原用例：先判是否需要还原，执行还原并清理 0 命中且未改名的无意义产物。"""
+    src = Path(src_path)
+    out_dir = Path(restored_dir)
+    effective_input_name = (
+        _safe_basename(input_name) if input_name is not None else _safe_basename(src.name)
+    )
+
+    if not file_needs_restore(
+        src,
+        vault,
+        require_masked_filename=require_masked_filename,
+        include_body_filenames=include_body_filenames,
+    ):
+        return {
+            "inputName": effective_input_name,
+            "restoredName": "",
+            "restoredPath": "",
+            "restoredCount": 0,
+            "missingCount": 0,
+            "missingTokens": [],
+            "filenameRestored": False,
+            "skipped": True,
+            "skipReason": "未命中已知占位符",
+            "restoredDir": _to_posix(out_dir),
+        }
+
+    pre_existing = (
+        {p.name.lower() for p in out_dir.iterdir() if p.is_file()}
+        if out_dir.is_dir()
+        else set()
+    )
+    result = restore_file_to_dir(
+        src,
+        vault,
+        out_dir,
+        input_name=input_name,
+        overwrite=overwrite,
+        vault_path=vault_path,
+    )
+
+    if int(result.get("restoredCount", 0)) == 0 and not bool(result.get("filenameRestored", False)):
+        out_p = Path(str(result.get("restoredPath") or ""))
+        if out_p.name and out_p.name.lower() not in pre_existing and out_p.is_file():
+            try:
+                out_p.unlink()
+            except OSError:
+                pass
+        return {
+            "inputName": effective_input_name,
+            "restoredName": "",
+            "restoredPath": "",
+            "restoredCount": 0,
+            "missingCount": int(result.get("missingCount", 0)),
+            "missingTokens": list(result.get("missingTokens") or []),
+            "filenameRestored": False,
+            "skipped": True,
+            "skipReason": "无有效还原内容",
+            "restoredDir": _to_posix(out_dir),
+        }
+
+    result["skipped"] = False
+    return result
