@@ -142,6 +142,7 @@ foreach ($progId in @('Kwpp.Application', 'KWPP.Application', 'PowerPoint.Applic
 if (-not $app) { exit 2 }
 try {
     try { $app.DisplayAlerts = 1 } catch {}
+    try { $app.AutomationSecurity = 3 } catch {}
     $pres = $app.Presentations.Open($src, -1, 0, 0)
     $pres.SaveAs($dst, 24)
 } finally {

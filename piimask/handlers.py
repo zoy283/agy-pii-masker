@@ -489,6 +489,8 @@ def _handle_table(table, masker: Masker, action: str, res: FileResult) -> None:
     header_row = 0
     header_types: List[Optional[str]] = [None] * len(rows[0].cells)
     for idx, row in enumerate(rows[:3]):
+        if idx + 1 >= len(rows):
+            continue
         row_texts = [cell.text for cell in row.cells]
         if not _looks_like_header(row_texts):
             continue
@@ -584,6 +586,48 @@ def _mask_xml_node(node, masker: Masker, action: str, res: FileResult) -> None:
         node.text = masker.restore_text(text)
 
 
+def _handle_xml_text_nodes(nodes: Sequence[Any], masker: Masker, action: str, res: FileResult) -> bool:
+    """按段落/修订块聚合 XML 文本节点并偏移回写，避免跨 run 切分导致漏脱。"""
+    text_nodes = [nd for nd in nodes if nd.text]
+    if not text_nodes:
+        return False
+    full = "".join(nd.text or "" for nd in text_nodes)
+    if not full:
+        return False
+    if action == "scan":
+        _scan_text(full, masker, res)
+        return False
+    if action == "mask":
+        spans = masker.detect(full)
+        if not spans:
+            if masker.use_ner or len(full.strip()) >= 4:
+                _audit(full, masker, res)
+            return False
+        edits = [(s, e, masker.token_for(full[s:e], t, res.stats)) for s, e, t in spans]
+        _run_spans(text_nodes, edits)
+        _audit("".join(nd.text or "" for nd in text_nodes), masker, res)
+        return True
+    if not masker.needs_restore(full):
+        return False
+    has_fname = (
+        hasattr(masker.vault, "contains_masked_filename")
+        and masker.vault.contains_masked_filename(full)
+    )
+    if not has_fname:
+        edits = [(m.start(), m.end(), masker.restore_text(m.group(0))) for m in masker.iter_tokens(full)]
+        if not edits:
+            return False
+        _run_spans(text_nodes, edits)
+        return True
+    restored = masker.restore_text(full)
+    if restored == full:
+        return False
+    text_nodes[0].text = restored
+    for nd in text_nodes[1:]:
+        nd.text = ""
+    return True
+
+
 def _handle_docx_extra(doc, masker: Masker, action: str, res: FileResult) -> None:
     """处理 python-docx 默认读不到的文本：修订痕迹、文本框、批注、脚注/尾注。
 
@@ -595,20 +639,48 @@ def _handle_docx_extra(doc, masker: Masker, action: str, res: FileResult) -> Non
     except Exception:
         return
 
+    w_p = qn("w:p")
+    w_t = qn("w:t")
+    w_del = qn("w:del")
+    w_del_text = qn("w:delText")
+    w_ins = qn("w:ins")
+    w_txbx = qn("w:txbxContent")
+
     for part in doc.part.package.iter_parts():
         element = getattr(part, "element", None)
         if element is None:
             continue
-        for node in element.iter(qn("w:delText")):
-            _mask_xml_node(node, masker, action, res)
-        for ins in element.iter(qn("w:ins")):
-            for node in ins.iter(qn("w:t")):
+        seen_node_ids: set[int] = set()
+
+        for del_el in element.iter(w_del):
+            nodes = [nd for nd in del_el.iter(w_del_text) if nd.text and id(nd) not in seen_node_ids]
+            for nd in nodes:
+                seen_node_ids.add(id(nd))
+            _handle_xml_text_nodes(nodes, masker, action, res)
+        for node in element.iter(w_del_text):
+            if node.text and id(node) not in seen_node_ids:
+                seen_node_ids.add(id(node))
                 _mask_xml_node(node, masker, action, res)
-        for box in element.iter(qn("w:txbxContent")):
-            for node in box.iter(qn("w:t")):
-                _mask_xml_node(node, masker, action, res)
+
+        for box in element.iter(w_txbx):
+            for p_el in box.iter(w_p):
+                nodes = [nd for nd in p_el.iter(w_t) if nd.text and id(nd) not in seen_node_ids]
+                for nd in nodes:
+                    seen_node_ids.add(id(nd))
+                _handle_xml_text_nodes(nodes, masker, action, res)
+            for node in box.iter(w_t):
+                if node.text and id(node) not in seen_node_ids:
+                    seen_node_ids.add(id(node))
+                    _mask_xml_node(node, masker, action, res)
+
+        for ins in element.iter(w_ins):
+            nodes = [nd for nd in ins.iter(w_t) if nd.text and id(nd) not in seen_node_ids]
+            for nd in nodes:
+                seen_node_ids.add(id(nd))
+            _handle_xml_text_nodes(nodes, masker, action, res)
+
         author_attr = qn("w:author")
-        for rev_tag in (qn("w:del"), qn("w:ins"), qn("w:comment")):
+        for rev_tag in (w_del, w_ins, qn("w:comment")):
             for rev_node in element.iter(rev_tag):
                 author_val = rev_node.get(author_attr)
                 if not author_val or not author_val.strip():
@@ -646,11 +718,20 @@ def _handle_docx_extra(doc, masker: Masker, action: str, res: FileResult) -> Non
             except Exception:
                 continue
             changed = False
-            for node in root.iter(qn("w:t")):
-                before = node.text
-                _mask_xml_node(node, masker, action, res)
-                if node.text != before:
+            seen_fn_ids: set[int] = set()
+            for p_el in root.iter(w_p):
+                nodes = [nd for nd in p_el.iter(w_t) if nd.text and id(nd) not in seen_fn_ids]
+                for nd in nodes:
+                    seen_fn_ids.add(id(nd))
+                if _handle_xml_text_nodes(nodes, masker, action, res):
                     changed = True
+            for node in root.iter(w_t):
+                if node.text and id(node) not in seen_fn_ids:
+                    seen_fn_ids.add(id(node))
+                    before = node.text
+                    _mask_xml_node(node, masker, action, res)
+                    if node.text != before:
+                        changed = True
             if changed and action != "scan":
                 part._blob = etree.tostring(
                     root, xml_declaration=True, encoding="UTF-8", standalone=True
@@ -1012,6 +1093,94 @@ def _is_safe_numeric_cell(cell, type_hint: Optional[str]) -> bool:
     return abs(fval) < 1_000_000
 
 
+_XLSX_INVALID_SHEET_RE = re.compile(r"[:\\/?*\[\]]")
+_FORMULA_STR_RE = re.compile(r'"([^"\r\n]{2,})"')
+
+
+def _safe_xlsx_sheet_title(candidate: str, existing_titles: set[str], current_title: str) -> str:
+    """将工作表名转换为 Excel 合法名称（[[X]] -> 【X】、去非法字符、限 31 字符、防重名）。"""
+    safe = str(candidate or "").replace("[[", "【").replace("]]", "】")
+    safe = _XLSX_INVALID_SHEET_RE.sub("_", safe).strip("'")
+    if not safe:
+        safe = "Sheet"
+    safe = safe[:31]
+    others = {t for t in existing_titles if t != current_title}
+    if safe not in others:
+        return safe
+    idx = 2
+    while True:
+        suffix = f"_{idx}"
+        cand = safe[: max(1, 31 - len(suffix))] + suffix
+        if cand not in others:
+            return cand
+        idx += 1
+
+
+def _handle_xlsx_comment(cell, masker: Masker, action: str, res: FileResult) -> None:
+    comment = getattr(cell, "comment", None)
+    if comment is None:
+        return
+    ctext = getattr(comment, "text", None)
+    if ctext:
+        if action == "scan":
+            _scan_text(ctext, masker, res)
+        elif action == "mask":
+            masked = masker.mask_text(ctext, res.stats).text
+            if masked != ctext:
+                comment.text = masked
+                _audit(masked, masker, res)
+        elif masker.needs_restore(ctext):
+            restored = masker.restore_text(ctext)
+            if restored != ctext:
+                comment.text = restored
+    author = getattr(comment, "author", None)
+    if author and str(author).strip():
+        sauthor = str(author)
+        if action == "scan":
+            _scan_text(sauthor, masker, res)
+        elif action == "mask":
+            if sauthor.strip().lower() not in _GENERIC_AUTHORS and not is_token(sauthor.strip()):
+                masked_a = masker.mask_cell(sauthor, "NAME", res.stats).text
+                if masked_a != sauthor:
+                    comment.author = masked_a
+        elif masker.needs_restore(sauthor):
+            restored_a = masker.restore_text(sauthor)
+            if restored_a != sauthor:
+                comment.author = restored_a
+
+
+def _handle_xlsx_headers_footers(ws, masker: Masker, action: str, res: FileResult) -> None:
+    for attr in ("oddHeader", "oddFooter", "evenHeader", "evenFooter", "firstHeader", "firstFooter"):
+        hf = getattr(ws, attr, None)
+        if hf is None:
+            continue
+        for side in ("left", "center", "right"):
+            part = getattr(hf, side, None)
+            text = getattr(part, "text", None) if part is not None else None
+            if not text:
+                continue
+            if action == "scan":
+                _scan_text(text, masker, res)
+            elif action == "mask":
+                masked = masker.mask_text(text, res.stats).text
+                if masked != text:
+                    part.text = masked
+                    _audit(masked, masker, res)
+            elif masker.needs_restore(text):
+                restored = masker.restore_text(text)
+                if restored != text:
+                    part.text = restored
+
+
+def _audit_formula_literals(formula_cells: Sequence[str], masker: Masker) -> int:
+    hits = 0
+    for formula in formula_cells:
+        for lit in _FORMULA_STR_RE.findall(formula):
+            if masker.detect(lit):
+                hits += 1
+    return hits
+
+
 def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResult) -> None:
     from openpyxl import load_workbook
 
@@ -1020,18 +1189,29 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
         res.notes.append("xlsm 回写后 VBA 宏可能丢失，请保留原件")
 
     if action == "restore":
+        existing_titles = {ws.title for ws in wb.worksheets}
         for ws in wb.worksheets:
+            if masker.needs_restore(ws.title):
+                restored_title = masker.restore_text(ws.title)
+                if restored_title != ws.title:
+                    new_title = _safe_xlsx_sheet_title(restored_title, existing_titles, ws.title)
+                    existing_titles.discard(ws.title)
+                    ws.title = new_title
+                    existing_titles.add(new_title)
             for row in ws.iter_rows():
                 for cell in row:
+                    _handle_xlsx_comment(cell, masker, action, res)
                     as_text = _cell_text(cell)
                     if as_text and masker.needs_restore(as_text):
                         cell.value = masker.restore_text(as_text)
+            _handle_xlsx_headers_footers(ws, masker, action, res)
     else:
         img_count = _count_zip_media_images(src, "xl/media/")
         if img_count > 0:
             res.notes.append(_embedded_image_note(img_count))
         sheet_plans = []
         free_cells = []
+        formula_values: List[str] = []
         unique_free_texts: List[str] = []
         seen_free_texts: set[str] = set()
 
@@ -1039,7 +1219,19 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
             if action == "mask":
                 masker.clear_document_terms()
                 masker._in_document_scope = True
+            existing_titles = {ws.title for ws in wb.worksheets}
             for ws in wb.worksheets:
+                if action == "scan":
+                    _scan_text(ws.title, masker, res)
+                else:
+                    masked_title = masker.mask_text(ws.title, res.stats).text
+                    if masked_title != ws.title:
+                        new_title = _safe_xlsx_sheet_title(masked_title, existing_titles, ws.title)
+                        existing_titles.discard(ws.title)
+                        ws.title = new_title
+                        existing_titles.add(new_title)
+                _handle_xlsx_headers_footers(ws, masker, action, res)
+
                 header_row, col_types = _xlsx_header(ws)
                 data_start = _data_start_row(ws, header_row) if header_row else 0
                 plan = _xlsx_label_plan(ws, header_row=header_row)
@@ -1055,6 +1247,10 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
             for ws, header_row, col_types, data_start, plan in sheet_plans:
                 for row in ws.iter_rows():
                     for cell in row:
+                        _handle_xlsx_comment(cell, masker, action, res)
+                        if isinstance(cell.value, str) and cell.value.startswith("="):
+                            formula_values.append(cell.value)
+                            continue
                         if _is_safe_numeric_cell(cell, plan.get((cell.row, cell.column))):
                             continue
                         as_text = _cell_text(cell)
@@ -1124,6 +1320,10 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
                 res_after = (len(res.residual), res.suspect, len(res.ner_alerts), len(masker.whitelisted_hits))
                 if new == as_text and res_after == res_before and len(as_text) <= 40:
                     clean_short_cache.add(as_text)
+            if formula_values:
+                f_hits = _audit_formula_literals(formula_values, masker)
+                if f_hits > 0:
+                    res.notes.append(f"公式内含 {f_hits} 处疑似敏感字符串字面量（未自动改写公式，请人工核查）")
             if action == "mask":
                 _finalize_ner_alerts(res, masker)
         finally:
@@ -1178,10 +1378,10 @@ def _iter_pptx_shapes(shapes):
 
 def _handle_pptx_paragraph(p, masker: Masker, action: str, res: FileResult, col_type: Optional[str] = None) -> None:
     runs = list(p.runs)
-    if runs:
-        full = "".join(r.text or "" for r in runs)
-    else:
-        full = p.text or ""
+    for r in runs:
+        if r.text is None:
+            r.text = ""
+    full = "".join(r.text for r in runs) if runs else (p.text or "")
     if not full or not full.strip():
         return
     if action == "scan":
@@ -1190,11 +1390,46 @@ def _handle_pptx_paragraph(p, masker: Masker, action: str, res: FileResult, col_
     if action == "mask":
         if col_type and full.strip().lower() not in _EMPTY_MARKERS and not is_token(full.strip()):
             new_text = masker.mask_cell(full, col_type, res.stats).text
-        else:
-            new_text = masker.mask_text(full, res.stats).text
+            if new_text == full:
+                if masker.whitelisted_hits:
+                    res.whitelisted.extend(masker.whitelisted_hits)
+                    masker.whitelisted_hits = []
+                return
+            if runs:
+                runs[0].text = new_text
+                for r in runs[1:]:
+                    r.text = ""
+            else:
+                p.text = new_text
             _audit(new_text, masker, res)
-    else:
-        new_text = masker.restore_text(full)
+            return
+        if runs:
+            spans = masker.detect(full)
+            if not spans:
+                _audit(full, masker, res)
+                return
+            edits = [(s, e, masker.token_for(full[s:e], t, res.stats)) for s, e, t in spans]
+            _run_spans(runs, edits)
+            _audit("".join(r.text for r in runs), masker, res)
+            return
+        new_text = masker.mask_text(full, res.stats).text
+        _audit(new_text, masker, res)
+        if new_text != full:
+            p.text = new_text
+        return
+
+    if not masker.needs_restore(full):
+        return
+    has_fname = (
+        hasattr(masker.vault, "contains_masked_filename")
+        and masker.vault.contains_masked_filename(full)
+    )
+    if runs and not has_fname:
+        edits = [(m.start(), m.end(), masker.restore_text(m.group(0))) for m in masker.iter_tokens(full)]
+        if edits:
+            _run_spans(runs, edits)
+        return
+    new_text = masker.restore_text(full)
     if new_text == full:
         return
     if runs:
@@ -1216,11 +1451,58 @@ def _handle_pptx_table(table, masker: Masker, action: str, res: FileResult) -> N
     rows = list(table.rows)
     if not rows:
         return
-    headers = [c.text.strip() for c in rows[0].cells]
-    col_types = [classify_header(hd) for hd in headers]
+
+    header_row = 0
+    header_types: List[Optional[str]] = [None] * len(rows[0].cells)
+    for idx, row in enumerate(rows[:3]):
+        if idx + 1 >= len(rows):
+            continue
+        row_texts = [c.text for c in row.cells]
+        if not _looks_like_header(row_texts):
+            continue
+        types = [classify_header(txt) for txt in row_texts]
+        typed_cols = [c for c, t in enumerate(types) if t]
+        if len(typed_cols) < 2:
+            continue
+        if idx + 1 < len(rows):
+            next_cells = rows[idx + 1].cells
+            next_labelish = sum(
+                1 for c in typed_cols
+                if c < len(next_cells) and _is_labelish(next_cells[c].text)
+            )
+            if next_labelish >= 1 and next_labelish * 2 >= len(typed_cols):
+                continue
+        header_row, header_types = idx, types
+        break
+
+    is_kv_form = not any(header_types)
+    kv_handled_cells: set[Tuple[int, int]] = set()
     for r_idx, row in enumerate(rows):
+        if is_kv_form and action in ("mask", "scan"):
+            cells = list(row.cells)
+            for c_idx in range(len(cells) - 1):
+                lbl_t = _label_type(cells[c_idx].text)
+                if not lbl_t:
+                    continue
+                val_text = cells[c_idx + 1].text.strip()
+                if (
+                    not val_text
+                    or val_text.lower() in _EMPTY_MARKERS
+                    or is_token(val_text)
+                    or masker.has_tokens(val_text)
+                    or _is_labelish(val_text)
+                    or not _cell_fits(val_text, lbl_t)
+                ):
+                    continue
+                kv_handled_cells.add((r_idx, c_idx + 1))
+                _handle_pptx_text_frame(cells[c_idx + 1].text_frame, masker, action, res, col_type=lbl_t)
+
         for c_idx, cell in enumerate(row.cells):
-            ct = col_types[c_idx] if (r_idx > 0 and c_idx < len(col_types)) else None
+            if (r_idx, c_idx) in kv_handled_cells:
+                continue
+            raw_t = header_types[c_idx] if (r_idx > header_row and c_idx < len(header_types)) else None
+            c_txt = cell.text.strip()
+            ct = raw_t if (raw_t and c_txt and not _label_type(c_txt) and _cell_fits(c_txt, raw_t)) else None
             _handle_pptx_text_frame(cell.text_frame, masker, action, res, col_type=ct)
 
 
