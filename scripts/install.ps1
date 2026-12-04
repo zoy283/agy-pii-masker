@@ -91,6 +91,21 @@ if ($LASTEXITCODE -ge 8) {
     exit 1
 }
 
+$deprecatedRelPaths = @(
+    "piimask\handlers.py",
+    "piimask\rules.py",
+    "pre_invoc.cmd",
+    "hooks\pre_invoc.py",
+    "hooks\pre_invoc.cmd",
+    "hooks\post_invoc.cmd"
+)
+foreach ($rel in $deprecatedRelPaths) {
+    $full = Join-Path $Target $rel
+    if (Test-Path -LiteralPath $full) {
+        Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $TargetWhitelist = Join-Path $Target "whitelist.json"
 $SrcWhitelist = Join-Path $Src "whitelist.json"
 if (-not (Test-Path $TargetWhitelist) -and (Test-Path $SrcWhitelist)) {

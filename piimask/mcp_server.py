@@ -33,6 +33,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT))
 
+from piimask import segmenter
 from piimask.blacklist import (
     add_word as add_blacklist_word,
     load_blacklist,
@@ -50,7 +51,7 @@ from piimask.handlers import (
     looks_binary,
     process,
 )
-from piimask.ner import is_ner_available
+from piimask.ner import NERDetector, is_ner_available
 from piimask.restore_service import (
     file_needs_restore,
     resolve_restored_filename,
@@ -273,6 +274,17 @@ def _get_blacklist_path() -> Optional[Path]:
     return Path(env_path) if env_path else None
 
 
+def _clear_memory_caches() -> None:
+    try:
+        NERDetector.clear_cache()
+    except Exception:
+        pass
+    try:
+        segmenter.clear_caches()
+    except Exception:
+        pass
+
+
 def _safe_basename(filename: str) -> str:
     name = os.path.basename(filename.replace("\\", "/")).strip()
     return name or "untitled.txt"
@@ -373,19 +385,22 @@ def _handle_mask_upload(args: Dict[str, Any]) -> Dict[str, Any]:
         tmp_src = Path(tmpdir) / raw_name
         tmp_src.write_bytes(raw_bytes)
 
-        with Vault.locked(get_shared_vault_path()) as vault:
-            masked_name = vault.register_file(str(tmp_src))
-            dst_path = masked_dir / masked_name
-            res = mask_file_atomic(
-                tmp_src,
-                dst_path,
-                vault,
-                whitelist=wl,
-                blacklist=bl,
-                use_ner=True,
-                audit_ner=True,
-                use_vault_terms=True,
-            )
+        try:
+            with Vault.locked(get_shared_vault_path()) as vault:
+                masked_name = vault.register_file(str(tmp_src))
+                dst_path = masked_dir / masked_name
+                res = mask_file_atomic(
+                    tmp_src,
+                    dst_path,
+                    vault,
+                    whitelist=wl,
+                    blacklist=bl,
+                    use_ner=True,
+                    audit_ner=True,
+                    use_vault_terms=True,
+                )
+        finally:
+            _clear_memory_caches()
 
     wl_vals = sorted({val for _, val in (res.whitelisted or [])})
     seen_alert_vals: set[str] = set()
@@ -514,18 +529,21 @@ def _handle_resolve_ner_alerts(args: Dict[str, Any]) -> Dict[str, Any]:
     if entities:
         wl = load_whitelist(wl_path) - {v for _, v in entities}
         extra_finders = make_literal_finders(entities)
-        with Vault.locked(get_shared_vault_path()) as vault:
-            res = mask_file_atomic(
-                masked_path,
-                masked_path,
-                vault,
-                whitelist=wl,
-                blacklist=None,
-                use_ner=False,
-                audit_ner=False,
-                use_vault_terms=False,
-                extra_rules=extra_finders,
-            )
+        try:
+            with Vault.locked(get_shared_vault_path()) as vault:
+                res = mask_file_atomic(
+                    masked_path,
+                    masked_path,
+                    vault,
+                    whitelist=wl,
+                    blacklist=None,
+                    use_ner=False,
+                    audit_ner=False,
+                    use_vault_terms=False,
+                    extra_rules=extra_finders,
+                )
+        finally:
+            _clear_memory_caches()
 
         item["maskedCount"] = int(item.get("maskedCount", 0)) + int(res.total)
         stats = dict(item.get("stats") or {})
@@ -594,7 +612,7 @@ def _handle_restore_upload(args: Dict[str, Any]) -> Dict[str, Any]:
         tmp_src = Path(tmpdir) / raw_name
         tmp_src.write_bytes(raw_bytes)
 
-        if not file_needs_restore(tmp_src, vault):
+        if not file_needs_restore(tmp_src, vault, include_body_filenames=True):
             return {
                 "inputName": raw_name,
                 "restoredName": "",

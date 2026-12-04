@@ -756,6 +756,12 @@ def process_hook_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         reply_content, masker, restored_map
     )
 
+    if getattr(vault, "_touched", False) and hasattr(vault, "flush_last_used"):
+        try:
+            vault.flush_last_used(vault_file)
+        except Exception:
+            pass
+
     if not text_changed and not restored_list:
         return {}
 

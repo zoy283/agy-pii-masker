@@ -263,6 +263,7 @@ class Vault:
         self._file_counter: int = int(data.get("file_counter", 0))
         self._touched: bool = False
         self._touched_tokens: set[str] = set()
+        self._touched_files: set[str] = set()
         self._loaded_encrypted: bool = False
         for k in self.files:
             m_fn = re.search(r"(\d+)$", os.path.splitext(k)[0])
@@ -400,10 +401,20 @@ class Vault:
         }
         return masked_name
 
-    def original_name_of(self, masked_name: str) -> Optional[str]:
+    def touch_file(self, masked_name: str) -> None:
+        """标记文件映射已命中并刷新内存中的 last_used。"""
+        if not masked_name:
+            return
         meta = self.files.get(masked_name)
         if meta is not None:
             meta["last_used"] = self._now_iso()
+            self._touched = True
+            self._touched_files.add(masked_name)
+
+    def original_name_of(self, masked_name: str) -> Optional[str]:
+        meta = self.files.get(masked_name)
+        if meta is not None:
+            self.touch_file(masked_name)
             return meta.get("original_name")
         return None
 
@@ -412,14 +423,14 @@ class Vault:
     ) -> tuple[
         dict[str, str],
         dict[str, str],
-        dict[str, list[tuple[str, str, str]]],
-        dict[str, list[tuple[str, str, str]]],
+        dict[str, list[tuple[str, str, str, str]]],
+        dict[str, list[tuple[str, str, str, str]]],
     ]:
         """构建完整混淆名映射与词干映射（区分纯数字词干与传统 doc_N 词干）。"""
         exact_num: dict[str, str] = {}
         exact_named: dict[str, str] = {}
-        num_stems: dict[str, list[tuple[str, str, str]]] = {}
-        named_stems: dict[str, list[tuple[str, str, str]]] = {}
+        num_stems: dict[str, list[tuple[str, str, str, str]]] = {}
+        named_stems: dict[str, list[tuple[str, str, str, str]]] = {}
         for masked_name, meta in self.files.items():
             orig_name = str(meta.get("original_name") or "").strip()
             if not orig_name or orig_name == masked_name:
@@ -429,19 +440,19 @@ class Vault:
             if m_stem.isdigit():
                 exact_num[masked_name] = orig_name
                 if o_stem and m_stem != o_stem:
-                    num_stems.setdefault(m_stem, []).append((m_ext.lower(), o_ext.lower(), o_stem))
+                    num_stems.setdefault(m_stem, []).append((m_ext.lower(), o_ext.lower(), o_stem, masked_name))
             else:
                 exact_named[masked_name] = orig_name
                 if m_stem and o_stem and m_stem != o_stem:
-                    named_stems.setdefault(m_stem, []).append((m_ext.lower(), o_ext.lower(), o_stem))
+                    named_stems.setdefault(m_stem, []).append((m_ext.lower(), o_ext.lower(), o_stem, masked_name))
         return exact_num, exact_named, num_stems, named_stems
 
     def _compile_filename_regex(
         self,
         exact_num: dict[str, str],
         exact_named: dict[str, str],
-        num_stems: dict[str, list[tuple[str, str, str]]],
-        named_stems: dict[str, list[tuple[str, str, str]]],
+        num_stems: dict[str, list[tuple[str, ...]]],
+        named_stems: dict[str, list[tuple[str, ...]]],
     ) -> Optional[re.Pattern[str]]:
         parts: list[str] = []
         if exact_named:
@@ -476,17 +487,70 @@ class Vault:
         return pattern.search(text) is not None
 
     @staticmethod
-    def _pick_orig_stem(
-        candidates: list[tuple[str, str, str]], tail: str = ""
-    ) -> str:
+    def _pick_orig_stem_with_key(
+        candidates: list[tuple[str, ...]], tail: str = ""
+    ) -> tuple[str, str]:
         if len(candidates) == 1 or not tail:
-            return candidates[0][2]
+            first = candidates[0]
+            return first[2], (first[3] if len(first) > 3 else "")
         tail_ext = os.path.splitext(tail)[1].lower()
         if tail_ext:
-            for m_ext, o_ext, o_stem in candidates:
+            for cand in candidates:
+                m_ext, o_ext, o_stem = cand[0], cand[1], cand[2]
                 if tail_ext in (m_ext, o_ext):
-                    return o_stem
-        return candidates[0][2]
+                    return o_stem, (cand[3] if len(cand) > 3 else "")
+        first = candidates[0]
+        return first[2], (first[3] if len(first) > 3 else "")
+
+    @classmethod
+    def _pick_orig_stem(
+        cls, candidates: list[tuple[str, ...]], tail: str = ""
+    ) -> str:
+        return cls._pick_orig_stem_with_key(candidates, tail=tail)[0]
+
+    def restore_filenames_counted(self, text: str, annotate: bool = False) -> tuple[str, int]:
+        """还原混淆文件名并返回 (结果文本, 实际替换次数)，同时续期命中的文件映射。"""
+        if not self.files or not text:
+            return text, 0
+        exact_num, exact_named, num_stems, named_stems = self._build_filename_maps()
+        pattern = self._compile_filename_regex(exact_num, exact_named, num_stems, named_stems)
+        if pattern is None:
+            return text, 0
+
+        count = 0
+
+        def _replace(m: re.Match[str]) -> str:
+            nonlocal count
+            matched = m.group(0)
+            gd = m.groupdict()
+            if gd.get("exact_named") is not None:
+                file_key = gd["exact_named"]
+                restored = exact_named[file_key]
+            elif gd.get("exact_num") is not None:
+                file_key = gd["exact_num"]
+                restored = exact_num[file_key]
+            elif gd.get("n_stem") is not None:
+                n_tail = m.group("n_tail")
+                orig_stem, file_key = self._pick_orig_stem_with_key(num_stems[gd["n_stem"]], n_tail)
+                restored = f"{orig_stem}{n_tail}"
+            elif gd.get("d_stem") is not None:
+                d_tail = m.group("d_tail")
+                orig_stem, file_key = self._pick_orig_stem_with_key(named_stems[gd["d_stem"]], d_tail)
+                restored = f"{orig_stem}{d_tail}"
+            else:
+                b_stem = m.group("b_stem")
+                restored, file_key = self._pick_orig_stem_with_key(named_stems[b_stem])
+
+            if annotate and text[: m.start()].endswith(f"{restored}(") and text[m.end() :].startswith(")"):
+                return matched
+
+            self.touch_file(file_key)
+            count += 1
+            if annotate:
+                return f"{restored}({matched})"
+            return restored
+
+        return pattern.sub(_replace, text), count
 
     def restore_filenames(self, text: str, annotate: bool = False) -> str:
         """将文本中提及的混淆文件名及派生文件名词干替换回真实原文件名。
@@ -499,40 +563,7 @@ class Vault:
         annotate=True 时保留混淆名对照：原文件名(file_1.docx)、张三_合同_修订版.docx(file_1_修订版.docx)。
         单遍替换且幂等，不会重复标注。
         """
-        if not self.files or not text:
-            return text
-        exact_num, exact_named, num_stems, named_stems = self._build_filename_maps()
-        pattern = self._compile_filename_regex(exact_num, exact_named, num_stems, named_stems)
-        if pattern is None:
-            return text
-
-        def _replace(m: re.Match[str]) -> str:
-            matched = m.group(0)
-            gd = m.groupdict()
-            if gd.get("exact_named") is not None:
-                restored = exact_named[gd["exact_named"]]
-            elif gd.get("exact_num") is not None:
-                restored = exact_num[gd["exact_num"]]
-            elif gd.get("n_stem") is not None:
-                n_tail = m.group("n_tail")
-                orig_stem = self._pick_orig_stem(num_stems[gd["n_stem"]], n_tail)
-                restored = f"{orig_stem}{n_tail}"
-            elif gd.get("d_stem") is not None:
-                d_tail = m.group("d_tail")
-                orig_stem = self._pick_orig_stem(named_stems[gd["d_stem"]], d_tail)
-                restored = f"{orig_stem}{d_tail}"
-            else:
-                b_stem = m.group("b_stem")
-                restored = self._pick_orig_stem(named_stems[b_stem])
-
-            if annotate:
-                # 若已在 restored(matched) 括号中，保持原样避免重复标注
-                if text[: m.start()].endswith(f"{restored}(") and text[m.end() :].startswith(")"):
-                    return matched
-                return f"{restored}({matched})"
-            return restored
-
-        return pattern.sub(_replace, text)
+        return self.restore_filenames_counted(text, annotate=annotate)[0]
 
     # -- 自动过期清理（保持序号单调递增不回绕） ---------------------------
     def prune_stale(
@@ -593,9 +624,9 @@ class Vault:
         return out
 
     def flush_last_used(self, path: str | Path) -> int:
-        """将内存中命中的热映射 last_used 时间戳持锁合并写回磁盘，防止被 TTL 误淘汰。"""
+        """将内存中命中的热映射与文件映射 last_used 时间戳持锁合并写回磁盘，防止被 TTL 误淘汰。"""
         p = str(path)
-        if not self._touched or not self._touched_tokens or not os.path.isfile(p):
+        if not self._touched or (not self._touched_tokens and not self._touched_files) or not os.path.isfile(p):
             return 0
         updated = 0
         with file_lock(p):
@@ -610,10 +641,21 @@ class Vault:
                 if mem_ts and mem_ts > disk_ts:
                     disk_entry["last_used"] = mem_ts
                     updated += 1
+            for fname in list(self._touched_files):
+                mem_meta = self.files.get(fname)
+                disk_meta = disk_vault.files.get(fname)
+                if mem_meta is None or disk_meta is None:
+                    continue
+                mem_ts = str(mem_meta.get("last_used") or "")
+                disk_ts = str(disk_meta.get("last_used") or "")
+                if mem_ts and mem_ts > disk_ts:
+                    disk_meta["last_used"] = mem_ts
+                    updated += 1
             if updated > 0:
                 disk_vault.save(p)
         self._touched = False
         self._touched_tokens.clear()
+        self._touched_files.clear()
         return updated
 
     def save(self, path: str, *, encrypt: Optional[bool] = None) -> None:

@@ -124,6 +124,8 @@ if (Test-Path -LiteralPath $dstBlacklist) {
 
 # 3. 清理目标目录中残留的废弃旧钩子文件与调试日志
 $deprecatedRelPaths = @(
+    "piimask\handlers.py",
+    "piimask\rules.py",
     "pre_invoc.cmd",
     "hooks\pre_invoc.py",
     "hooks\pre_invoc.cmd",

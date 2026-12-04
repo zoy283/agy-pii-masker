@@ -7,8 +7,9 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import __version__
 from .blacklist import load_blacklist
@@ -16,7 +17,7 @@ from .engine import Masker, count_tokens
 from .handlers import ALL_EXTS, FileResult, extract_all_text, output_name, process
 from .ner import is_ner_available
 from .rules import PRIORITY, TYPES, load_extra_rules
-from .vault import Vault
+from .vault import Vault, atomic_replace
 
 DEFAULT_MASK_OUT = os.path.join("out", "masked")
 DEFAULT_RESTORE_OUT = os.path.join("out", "restored")
@@ -283,9 +284,24 @@ def cmd_mask(args) -> int:
         dst = os.path.join(out_dir, output_name(rel, "mask"))
         res = FileResult(src=path, dst=dst, fmt="", action="mask", size=os.path.getsize(path))
         ft = time.perf_counter()
+        dst_parent = os.path.dirname(os.path.abspath(dst))
+        os.makedirs(dst_parent, exist_ok=True)
+        dst_ext = os.path.splitext(dst)[1] or ".tmp"
+        fd, tmp_dst = tempfile.mkstemp(dir=dst_parent, suffix=dst_ext)
+        os.close(fd)
         try:
-            process(path, dst, masker, "mask", res)
+            process(path, tmp_dst, masker, "mask", res)
+            if os.path.exists(tmp_dst):
+                atomic_replace(tmp_dst, dst)
+            else:
+                with open(dst, "w", encoding="utf-8"):
+                    pass
         except Exception as exc:
+            if os.path.exists(tmp_dst):
+                try:
+                    os.unlink(tmp_dst)
+                except OSError:
+                    pass
             failed += 1
             print(f"  [失败] {rel}: {exc}")
             continue
@@ -434,6 +450,11 @@ def cmd_restore(args) -> int:
         if res.missing:
             tail += f"  未匹配 {res.missing} 处"
         print(f"  {rel:<44} {tail}")
+    if getattr(vault, "_touched", False) and hasattr(vault, "flush_last_used"):
+        try:
+            vault.flush_last_used(args.vault)
+        except Exception:
+            pass
     elapsed = time.perf_counter() - t0
     report = _write_report(out_dir, "restore", results, elapsed)
     print()

@@ -53,6 +53,7 @@ def mask_file_atomic(
     use_ner: bool = True,
     audit_ner: bool = True,
     use_vault_terms: bool = True,
+    enabled_types: Optional[Iterable[str]] = None,
     extra_rules: Sequence[Any] = (),
 ) -> FileResult:
     """将 src_path 脱敏并原子落盘到 dst_path（先写临时文件，成功后 atomic_replace）。"""
@@ -64,6 +65,7 @@ def mask_file_atomic(
     masker = Masker(
         vault,
         extra_rules=extra_rules,
+        enabled_types=enabled_types,
         use_ner=use_ner,
         audit_ner=audit_ner,
         whitelist=whitelist,
@@ -449,18 +451,21 @@ class PrivacyService:
                 mask_vals_set = {v for _, v in mask_entities}
                 wl = load_whitelist(self.whitelist_path) - mask_vals_set
                 extra_finders = make_literal_finders(mask_entities)
-                with Vault.locked(self.vault_path) as vault:
-                    res = mask_file_atomic(
-                        masked_path,
-                        masked_path,
-                        vault,
-                        whitelist=wl,
-                        blacklist=None,
-                        use_ner=False,
-                        audit_ner=False,
-                        use_vault_terms=False,
-                        extra_rules=extra_finders,
-                    )
+                try:
+                    with Vault.locked(self.vault_path) as vault:
+                        res = mask_file_atomic(
+                            masked_path,
+                            masked_path,
+                            vault,
+                            whitelist=wl,
+                            blacklist=None,
+                            use_ner=False,
+                            audit_ner=False,
+                            use_vault_terms=False,
+                            extra_rules=extra_finders,
+                        )
+                finally:
+                    self.clear_memory_caches()
 
                 item["maskedCount"] = int(item.get("maskedCount", 0)) + int(res.total)
                 stats = dict(item.get("stats") or {})
@@ -534,24 +539,27 @@ class PrivacyService:
             wl = load_whitelist(self.whitelist_path)
             bl = load_blacklist(self.blacklist_path)
             stats: Dict[str, int] = {}
-            with Vault.locked(self.vault_path, save=False) as vault:
-                masker = Masker(
-                    vault,
-                    use_ner=True,
-                    audit_ner=False,
-                    whitelist=wl,
-                    blacklist=bl,
-                    use_vault_terms=True,
-                )
-                res = masker.mask_text(raw, stats)
-                if res.total > 0:
-                    vault.save(str(self.vault_path))
-            return {
-                "maskedText": res.text,
-                "maskedCount": int(res.total),
-                "stats": stats,
-                "changed": res.text != raw,
-            }
+            try:
+                with Vault.locked(self.vault_path, save=False) as vault:
+                    masker = Masker(
+                        vault,
+                        use_ner=True,
+                        audit_ner=False,
+                        whitelist=wl,
+                        blacklist=bl,
+                        use_vault_terms=True,
+                    )
+                    res = masker.mask_text(raw, stats)
+                    if res.total > 0:
+                        vault.save(str(self.vault_path))
+                return {
+                    "maskedText": res.text,
+                    "maskedCount": int(res.total),
+                    "stats": stats,
+                    "changed": res.text != raw,
+                }
+            finally:
+                self.clear_memory_caches()
 
     def has_known_placeholders(self, text: str) -> bool:
         """检查文本中是否包含当前 Vault 中已知的占位符或混淆文件名。"""
@@ -591,6 +599,11 @@ class PrivacyService:
             missing_tokens = list(masker.restore_stats.get("missing_tokens") or [])
             changed = out != raw
             has_known_hit = restored_cnt > 0 or changed
+            if has_known_hit and getattr(vault, "_touched", False) and hasattr(vault, "flush_last_used"):
+                try:
+                    vault.flush_last_used(self.vault_path)
+                except Exception:
+                    pass
             return {
                 "restoredText": out,
                 "restoredCount": restored_cnt,
@@ -633,7 +646,10 @@ class PrivacyService:
                     continue
 
                 if not restore_service.file_needs_restore(
-                    src, vault, require_masked_filename=False
+                    src,
+                    vault,
+                    require_masked_filename=False,
+                    include_body_filenames=(str(source).strip().lower() == "manual"),
                 ):
                     skipped_items.append({"path": str(src), "name": src.name, "reason": "未命中已知占位符"})
                     continue

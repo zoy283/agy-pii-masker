@@ -49,6 +49,18 @@ for cfg_name in ("whitelist.json", "blacklist.json"):
     cfg_dst = os.path.join(dst, cfg_name)
     if os.path.isfile(cfg_src) and not os.path.exists(cfg_dst):
         shutil.copy2(cfg_src, cfg_dst)
+
+for rel in (
+    "piimask/handlers.py",
+    "piimask/rules.py",
+    "pre_invoc.cmd",
+    "hooks/pre_invoc.py",
+    "hooks/pre_invoc.cmd",
+    "hooks/post_invoc.cmd",
+):
+    obs = os.path.join(dst, rel)
+    if os.path.isfile(obs):
+        os.remove(obs)
 PY
 
 echo "[3/4] 正在创建独立虚拟环境并安装依赖..."

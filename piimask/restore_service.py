@@ -68,6 +68,8 @@ def _resolve_restored_filename_info(input_name: str, vault: Vault) -> tuple[str,
     # 1) 精确匹配已注册的混淆文件名
     meta = vault.files.get(base)
     if meta:
+        if hasattr(vault, "touch_file"):
+            vault.touch_file(base)
         orig_name = _safe_basename(str(meta.get("original_name") or "")) or base
         in_ext = os.path.splitext(base)[1].lower()
         orig_stem, orig_ext = os.path.splitext(orig_name)
@@ -276,7 +278,7 @@ def restore_file_to_dir(
         size=src.stat().st_size,
     )
     process(str(src), str(dst_path), masker, "restore", res)
-    if res.restored > 0 and vault_path is not None and hasattr(vault, "flush_last_used"):
+    if (res.restored > 0 or filename_restored) and vault_path is not None and hasattr(vault, "flush_last_used"):
         try:
             vault.flush_last_used(vault_path)
         except Exception:
@@ -306,13 +308,16 @@ def file_needs_restore(
     vault: Vault,
     *,
     require_masked_filename: bool = False,
+    include_body_filenames: bool = False,
 ) -> bool:
     """判断本地文件是否存在、格式可读，且确实需要还原。
 
     - require_masked_filename=True（供 PostInvocation 自动还原使用）：
       仅当文件名本身 (p.name) 命中 vault.files 中已注册的混淆名/派生前缀，或文件名本身包含当前 vault 中存在映射的占位符时返回 True；
     - require_masked_filename=False（默认，供手动拖入使用）：
-      文件名命中或文件正文含实际存在于当前 vault 中的占位符即返回 True。
+      文件名命中或文件正文含实际存在于当前 vault 中的占位符即返回 True；
+      当 include_body_filenames=True（显式手动上传/拖入）时，正文仅含已注册混淆文件名也返回 True，
+      默认 False 保持源码/文档零误触发防护。
     """
     if not vault.entries and not vault.files:
         return False
@@ -348,8 +353,10 @@ def file_needs_restore(
     if require_masked_filename:
         return False
 
-    # (b) 文件正文含实际存在于当前 vault 中的占位符
+    # (b) 文件正文含实际存在于当前 vault 中的占位符（或手动还原显式允许混淆文件名）
     if _has_vault_token(text, vault):
+        return True
+    if include_body_filenames and vault.files and vault.contains_masked_filename(text):
         return True
 
     return False

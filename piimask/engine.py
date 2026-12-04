@@ -1046,8 +1046,15 @@ class Masker:
             out = "".join(parts)
         else:
             out = text
-        if hasattr(self.vault, "restore_filenames"):
+        if hasattr(self.vault, "restore_filenames_counted"):
+            out, fn_count = self.vault.restore_filenames_counted(out, annotate=annotate)
+            if fn_count:
+                self.restore_stats["restored"] += fn_count
+        elif hasattr(self.vault, "restore_filenames"):
+            before_fn = out
             out = self.vault.restore_filenames(out, annotate=annotate)
+            if out != before_fn:
+                self.restore_stats["restored"] += 1
         return out
 
     def has_tokens(self, text: str) -> bool:
