@@ -3,7 +3,7 @@
 > 关联评估报告：[架构评估报告 (architecture-review.md)](./architecture-review.md)  
 > 关联路线图：[分优先级演进路线图 (roadmap.md)](./roadmap.md)  
 > 执行日期：2026-12-04  
-> 总体结论：**P0-1 ~ P0-6、P1-1 ~ P1-3、P2-1 ~ P2-3 共 12 项里程碑全部落地，每步均完成独立测试与 Git Commit 备份，最终全量 59 项单元测试与模型 SHA-256 校验全部通过。**
+> 总体结论：**P0-1 ~ P0-6、P1-1 ~ P1-3、P2-1 ~ P2-3 共 12 项里程碑及验收审查 5+2 项闭环修复全部落地，每步均完成独立测试与 Git Commit 备份，全量 66 项单元测试、32 项端到端样本检查、Desktop 桌面端 `--smoke-test` 与模型 SHA-256 校验全部通过（按用户指示未同步本机全局插件目录）。**
 
 ---
 
@@ -75,5 +75,44 @@
 | `1ba7572` | `refactor(handlers,rules,engine): split monolithic modules into packages and decouple private APIs` | P2-1 |
 | `23ce250` | `feat(security): add workspace vault scoping, optional DPAPI encryption, last_used renewal, and cache clearing` | P2-2 |
 | `5b4865d` | `docs(readme,model): add NER model manifest/verifier and sync README with desktop, blacklist, and architecture` | P2-3 |
+| `f862d80` | `docs: add roadmap execution summary report` | 执行总结 |
+| `89ff343` | `fix(restore,security,scripts): close filename-only restore, renew hot mappings, clear caches, clean obsolete scripts` | 验收闭环 |
+| `bcd0879` | `fix(handlers,office_bridge): extract secondary XML, rewrite xlsx formula refs, fast-fail encrypted OLE, add audit tests` | 验收闭环 |
 
-> 注：工作区既有未提交修改 `start_desktop.bat` 在全流程中严格保持未触动。
+---
+
+## 六、验收审查缺陷闭环与全链路再验证
+
+在路线图主线完成后的逐项代码审查中，针对发现的 5 项实质缺陷与 2 项局部细节完成闭环修复（新增回归测试 [tests/test_audit_fixes.py](../tests/test_audit_fixes.py)）：
+
+| 编号 | 闭环修复内容 | 涉及文件 | Git Commit |
+| --- | --- | --- | --- |
+| **A-1 (P0-6)** | `Vault.restore_filenames_counted()` 累加 `Masker.restore_stats["restored"]`；`file_needs_restore()` 新增 `include_body_filenames=True` 参数并在 MCP `app_restore_upload` 与 Desktop 手动还原启用（保持默认 `False` 对代码注释的零误触发防护），防止仅含混淆文件名文档被跳过或删档 | [piimask/vault.py](../piimask/vault.py)、[piimask/engine.py](../piimask/engine.py)、[piimask/restore_service.py](../piimask/restore_service.py)、[piimask/mcp_server.py](../piimask/mcp_server.py)、[piimask/service.py](../piimask/service.py) | `89ff343` |
+| **A-2 (P1-2)** | 补全 `extract_xlsx_text`（工作表名、批注、页眉页脚）与 `extract_docx_text`（修订、文本框、批注、脚注/尾注）提取；XLSX 改名同步重写跨表公式与命名区域且采用 `_truncate_preserving_tokens()` 防截断 `【TYPE_N】`；DOCX XML 回写补齐 `xml:space="preserve"`；补全 XLSX 整列白名单记录与 CSV 表头 NER 告警整理 | [piimask/handlers/xlsx_handler.py](../piimask/handlers/xlsx_handler.py)、[piimask/handlers/docx_handler.py](../piimask/handlers/docx_handler.py)、[piimask/handlers/csv_handler.py](../piimask/handlers/csv_handler.py) | `bcd0879` |
+| **A-3 (P1-2)** | 在 [piimask/office_bridge.py](../piimask/office_bridge.py) 新增纯标准库 OLE2 复合文档加密头预检（`EncryptionInfo`/`EncryptedPackage`、PowerPoint `CurrentUserAtom.headerToken=0xF3D1C4DF`、Word FIB `fEncrypted`、Excel BIFF `FILEPASS`），毫秒级拦截密码保护文件，同时保留 COM 冷启动超时瞬时重试语义 | [piimask/office_bridge.py](../piimask/office_bridge.py) | `bcd0879` |
+| **A-4 (P2-2)** | `Vault.touch_file()` + `Vault.flush_last_used()` 同步支持 `vault.files` 文件名映射 `last_used` 续期；补齐 Hook 纯问答还原、Desktop 剪贴板还原及 CLI `cmd_restore` 续期，并为 CLI `cmd_mask` 补充原子替换；常驻进程 MCP (`_handle_mask_upload` / `_handle_resolve_ner_alerts`) 与 Desktop (`mask_text` / `resolve_ner_alerts`) 均在 `finally` 中清空 NER/分词缓存 | [piimask/vault.py](../piimask/vault.py)、[hooks/post_invoc.py](../hooks/post_invoc.py)、[piimask/service.py](../piimask/service.py)、[piimask/mcp_server.py](../piimask/mcp_server.py)、[piimask/cli.py](../piimask/cli.py) | `89ff343` |
+| **A-5 (P2-1)** | 更新部署与安装脚本废弃文件清理列表，移除已拆包的旧 `piimask/handlers.py` 与 `piimask/rules.py`（未在本机执行同步） | [scripts/sync_plugin.ps1](../scripts/sync_plugin.ps1)、[scripts/install.ps1](../scripts/install.ps1)、[install.sh](../install.sh) | `89ff343` |
+
+### 6.1 最终全链路验证结果
+1. **全量单元测试**：
+   ```powershell
+   .\.venv-desktop\Scripts\python.exe -m unittest tests/test_p0_fixes.py tests/test_p1_fixes.py tests/test_p2_security.py tests/test_audit_fixes.py tests/test_plugin_e2e.py tests/test_desktop.py tests/test_ner.py tests/test_adversarial_regression.py
+   ```
+   结果：**`Ran 66 tests in 20.493s — OK`**。
+2. **CLI 端到端样本检查**：
+   ```powershell
+   .\.venv-desktop\Scripts\python.exe tests/run_checks.py
+   ```
+   结果：**`32/32 项通过`**（含真值零泄露、残留审计 0、全文/字节一致还原、幂等、11.1MB 性能与 15 项边界测试）。
+3. **Desktop 桌面端 WebView2 冒烟测试**（临时隔离 `PII_MASKER_DATA_DIR`）：
+   ```powershell
+   .\.venv-desktop\Scripts\python.exe desktop\main.py --smoke-test
+   ```
+   结果：`{"ok": true, "hasScript": 0, "textOk": true, "badLinks": 0, "hasExtLink": true, "xss": false, "vaultEntries": 0}`（Exit 0）。
+4. **NER 模型清单校验**：
+   ```powershell
+   .\.venv-desktop\Scripts\python.exe scripts/fetch_ner_model.py --verify-only
+   ```
+   结果：3 项模型文件全部 `[OK]`（Exit 0）。
+
+> 注：工作区既有未提交修改 `start_desktop.bat` 在全流程中严格保持未触动；本机全局插件目录未执行同步。
