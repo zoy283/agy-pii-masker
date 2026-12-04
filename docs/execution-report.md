@@ -3,7 +3,7 @@
 > 关联评估报告：[架构评估报告 (architecture-review.md)](./architecture-review.md)  
 > 关联路线图：[分优先级演进路线图 (roadmap.md)](./roadmap.md)  
 > 执行日期：2026-12-04  
-> 总体结论：**P0-1 ~ P0-6、P1-1 ~ P1-3、P2-1 ~ P2-3 共 12 项里程碑及验收审查 5+2 项闭环修复全部落地，每步均完成独立测试与 Git Commit 备份，全量 66 项单元测试、32 项端到端样本检查、Desktop 桌面端 `--smoke-test` 与模型 SHA-256 校验全部通过（按用户指示未同步本机全局插件目录）。**
+> 总体结论：**P0-1 ~ P0-6、P1-1 ~ P1-3、P2-1 ~ P2-3 共 12 项里程碑、验收审查 5+2 项闭环修复及多端服务层精准收敛全部落地，每步均完成独立测试与 Git Commit 备份，全量 67 项单元测试、32 项端到端样本检查、Desktop 桌面端 `--smoke-test` 与模型 SHA-256 校验全部通过（按用户指示未同步本机全局插件目录）。**
 
 ---
 
@@ -78,6 +78,7 @@
 | `f862d80` | `docs: add roadmap execution summary report` | 执行总结 |
 | `89ff343` | `fix(restore,security,scripts): close filename-only restore, renew hot mappings, clear caches, clean obsolete scripts` | 验收闭环 |
 | `bcd0879` | `fix(handlers,office_bridge): extract secondary XML, rewrite xlsx formula refs, fast-fail encrypted OLE, add audit tests` | 验收闭环 |
+| `bbe4338` | `refactor(service,mcp,hook): converge file masking, NER review, and guarded restore use cases` | 服务层收敛 |
 
 ---
 
@@ -92,13 +93,14 @@
 | **A-3 (P1-2)** | 在 [piimask/office_bridge.py](../piimask/office_bridge.py) 新增纯标准库 OLE2 复合文档加密头预检（`EncryptionInfo`/`EncryptedPackage`、PowerPoint `CurrentUserAtom.headerToken=0xF3D1C4DF`、Word FIB `fEncrypted`、Excel BIFF `FILEPASS`），毫秒级拦截密码保护文件，同时保留 COM 冷启动超时瞬时重试语义 | [piimask/office_bridge.py](../piimask/office_bridge.py) | `bcd0879` |
 | **A-4 (P2-2)** | `Vault.touch_file()` + `Vault.flush_last_used()` 同步支持 `vault.files` 文件名映射 `last_used` 续期；补齐 Hook 纯问答还原、Desktop 剪贴板还原及 CLI `cmd_restore` 续期，并为 CLI `cmd_mask` 补充原子替换；常驻进程 MCP (`_handle_mask_upload` / `_handle_resolve_ner_alerts`) 与 Desktop (`mask_text` / `resolve_ner_alerts`) 均在 `finally` 中清空 NER/分词缓存 | [piimask/vault.py](../piimask/vault.py)、[hooks/post_invoc.py](../hooks/post_invoc.py)、[piimask/service.py](../piimask/service.py)、[piimask/mcp_server.py](../piimask/mcp_server.py)、[piimask/cli.py](../piimask/cli.py) | `89ff343` |
 | **A-5 (P2-1)** | 更新部署与安装脚本废弃文件清理列表，移除已拆包的旧 `piimask/handlers.py` 与 `piimask/rules.py`（未在本机执行同步） | [scripts/sync_plugin.ps1](../scripts/sync_plugin.ps1)、[scripts/install.ps1](../scripts/install.ps1)、[install.sh](../install.sh) | `89ff343` |
+| **A-6 (P1-1+)** | **服务层精准收敛**：抽取无 UI 耦合的 `mask_managed_file()`、`apply_ner_review()`、`clear_memory_caches()`（[piimask/service.py](../piimask/service.py)）与 `restore_file_guarded()`（[piimask/restore_service.py](../piimask/restore_service.py)），收敛 Desktop / MCP Server / PostInvocation Hook 三端重复用例编排（CLI 保持独立语义不变） | [piimask/service.py](../piimask/service.py)、[piimask/restore_service.py](../piimask/restore_service.py)、[piimask/mcp_server.py](../piimask/mcp_server.py)、[hooks/post_invoc.py](../hooks/post_invoc.py)、[tests/test_audit_fixes.py](../tests/test_audit_fixes.py) | `bbe4338` |
 
 ### 6.1 最终全链路验证结果
 1. **全量单元测试**：
    ```powershell
    .\.venv-desktop\Scripts\python.exe -m unittest tests/test_p0_fixes.py tests/test_p1_fixes.py tests/test_p2_security.py tests/test_audit_fixes.py tests/test_plugin_e2e.py tests/test_desktop.py tests/test_ner.py tests/test_adversarial_regression.py
    ```
-   结果：**`Ran 66 tests in 20.493s — OK`**。
+   结果：**`Ran 67 tests in 20.794s — OK`**。
 2. **CLI 端到端样本检查**：
    ```powershell
    .\.venv-desktop\Scripts\python.exe tests/run_checks.py
