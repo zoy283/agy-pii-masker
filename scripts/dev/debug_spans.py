@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 
 for _s in (sys.stdout, sys.stderr):
@@ -21,7 +21,7 @@ from piimask.rules import TYPES
 
 def main() -> int:
     if len(sys.argv) < 2:
-        print("用法: python tests/debug_spans.py <文件或文本>")
+        print("用法: python scripts/dev/debug_spans.py <文件或文本>")
         return 1
     target = sys.argv[1]
     text = extract_all_text(target) if os.path.exists(target) else target
