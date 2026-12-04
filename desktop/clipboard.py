@@ -23,7 +23,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, Optional, Sequence, Tuple
 
-from piimask.service import PrivacyService
+from desktop.service import PrivacyService
 
 CF_UNICODETEXT = 13
 CF_HDROP = 15

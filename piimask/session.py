@@ -31,73 +31,11 @@ DEFAULT_VAULT_TTL_DAYS = 30
 _T = TypeVar("_T")
 
 
-def _default_desktop_data_dir() -> Path:
-    if sys.platform == "win32":
-        local_app = os.environ.get("LOCALAPPDATA", "").strip()
-        if local_app:
-            return Path(local_app) / "agy-pii-masker"
-        return Path.home() / ".agy-pii-masker"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "agy-pii-masker"
-    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
-    if xdg_data:
-        return Path(xdg_data) / "agy-pii-masker"
-    return Path.home() / ".local" / "share" / "agy-pii-masker"
-
-
-def is_agy_plugin_installed() -> bool:
-    """检测本机是否已安装 Antigravity pii-masker 插件。"""
-    return (AGY_PLUGIN_INSTALL_DIR / "plugin.json").is_file() or DEFAULT_PLUGIN_DATA.exists()
-
-
-def resolve_scoped_dir(base_dir: Path, scope: str) -> Path:
-    """将基础数据目录隔离到按 scope（工作区路径或项目标识）哈希的子目录下。"""
-    cleaned = str(scope or "").strip()
-    if not cleaned:
-        return base_dir
-    try:
-        norm = os.path.normcase(os.path.abspath(cleaned)) if (os.path.sep in cleaned or "/" in cleaned or ":" in cleaned) else cleaned.lower()
-    except Exception:
-        norm = cleaned.lower()
-    digest = hashlib.sha1(norm.encode("utf-8")).hexdigest()[:12]
-    return base_dir / "scopes" / digest
-
-
-def _apply_workspace_scope(d: Path) -> Path:
+def apply_workspace_scope(d: Path) -> Path:
     scope = os.environ.get("PII_MASKER_WORKSPACE_SCOPE", "").strip()
     if scope:
         return resolve_scoped_dir(d, scope)
     return d
-
-
-def resolve_desktop_data_dir(override: Optional[str | Path] = None) -> Path:
-    """Desktop 数据目录解析顺序：
-    1. 显式 override 参数；
-    2. 显式环境变量 PII_MASKER_DATA_DIR；
-    3. 检测到已安装 AGY 插件时复用插件用户数据目录；
-    4. 使用 Desktop 独立数据目录（不可写时回退到项目本地 .desktop_data）。
-    """
-    if override:
-        d = Path(override)
-        d.mkdir(parents=True, exist_ok=True)
-        return d
-
-    env_dir = os.environ.get("PII_MASKER_DATA_DIR", "").strip()
-    if env_dir and "${" not in env_dir:
-        d = Path(env_dir)
-    elif is_agy_plugin_installed():
-        d = DEFAULT_PLUGIN_DATA
-    else:
-        d = _default_desktop_data_dir()
-
-    d = _apply_workspace_scope(d)
-    try:
-        d.mkdir(parents=True, exist_ok=True)
-        return d
-    except OSError:
-        fallback = _apply_workspace_scope(Path(__file__).resolve().parent.parent / ".desktop_data")
-        fallback.mkdir(parents=True, exist_ok=True)
-        return fallback
 
 
 def get_data_dir(override: Optional[str | Path] = None) -> Path:
@@ -111,7 +49,7 @@ def get_data_dir(override: Optional[str | Path] = None) -> Path:
         )
         env_dir = next((c for c in candidates if c and "${" not in c), "")
         d = Path(env_dir) if env_dir else DEFAULT_PLUGIN_DATA
-        d = _apply_workspace_scope(d)
+        d = apply_workspace_scope(d)
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -237,71 +175,6 @@ def clear_recent_restored(data_dir: Optional[str | Path] = None) -> List[Dict[st
     return recent
 
 
-def get_desktop_state_path(data_dir: Optional[str | Path] = None) -> Path:
-    return resolve_desktop_data_dir(data_dir) / "desktop_state.json"
-
-
-def _default_desktop_state() -> Dict[str, Any]:
-    return {
-        "on_top": True,
-        "auto_overwrite": False,
-        "masked_files": [],
-        "restored_files": [],
-    }
-
-
-def load_desktop_state(data_dir: Optional[str | Path] = None) -> Dict[str, Any]:
-    p = get_desktop_state_path(data_dir)
-    if not p.exists():
-        return _default_desktop_state()
-    try:
-        with open(p, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        if isinstance(data, dict):
-            return {
-                "on_top": bool(data.get("on_top", True)),
-                "auto_overwrite": bool(data.get("auto_overwrite", False)),
-                "masked_files": list(data.get("masked_files"))
-                if isinstance(data.get("masked_files"), list)
-                else [],
-                "restored_files": list(data.get("restored_files"))
-                if isinstance(data.get("restored_files"), list)
-                else [],
-            }
-    except Exception:
-        pass
-    return _default_desktop_state()
-
-
-def save_desktop_state(state: Dict[str, Any], data_dir: Optional[str | Path] = None) -> None:
-    p = get_desktop_state_path(data_dir)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with file_lock(p):
-        fd, tmp = tempfile.mkstemp(dir=str(p.parent), suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(state, fh, ensure_ascii=False, indent=2)
-            atomic_replace(tmp, p)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
-
-
-def update_desktop_state(
-    mutator: Callable[[Dict[str, Any]], _T],
-    data_dir: Optional[str | Path] = None,
-) -> Tuple[Dict[str, Any], _T]:
-    """跨进程锁保护的 desktop_state.json 读写事务。"""
-    p = get_desktop_state_path(data_dir)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with file_lock(p):
-        state = load_desktop_state(data_dir)
-        result = mutator(state)
-        save_desktop_state(state, data_dir=data_dir)
-        return state, result
-
-
 def _env_int(name: str, default: int) -> int:
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -413,23 +286,3 @@ def cleanup_stale_data(
             pass
 
     return stats
-
-
-# ---------------------------------------------------------------------------
-# 兼容旧 API（供历史测试/调用平滑过渡）
-# ---------------------------------------------------------------------------
-
-def get_session_dir(conversation_id: str = "default", artifact_dir: Optional[str] = None) -> Path:
-    return get_data_dir()
-
-
-def get_vault_path(conversation_id: str = "default", artifact_dir: Optional[str] = None) -> Path:
-    return get_shared_vault_path()
-
-
-def load_state(conversation_id: str = "default", artifact_dir: Optional[str] = None) -> Dict[str, Any]:
-    return load_shared_state()
-
-
-def save_state(conversation_id: str, state: Dict[str, Any], artifact_dir: Optional[str] = None) -> None:
-    save_shared_state(state)

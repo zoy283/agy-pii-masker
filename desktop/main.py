@@ -22,7 +22,7 @@ from desktop.clipboard import (
     get_clipboard_text,
 )
 from desktop.watcher import DownloadsWatcher
-from piimask.service import PrivacyService
+from desktop.service import PrivacyService
 
 INDEX_HTML_PATH = Path(__file__).resolve().parent / "ui" / "index.html"
 

@@ -25,7 +25,7 @@ from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
 from piimask.handlers import ALL_EXTS
-from piimask.service import PrivacyService
+from desktop.service import PrivacyService
 
 TEMP_SUFFIXES: Set[str] = {
     ".crdownload",
