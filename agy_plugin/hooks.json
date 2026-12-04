@@ -3,7 +3,7 @@
     "PostInvocation": [
       {
         "type": "command",
-        "command": "post_invoc.cmd",
+        "command": "agy_plugin\\post_invoc.cmd",
         "timeout": 30
       }
     ]

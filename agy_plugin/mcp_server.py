@@ -71,7 +71,7 @@ from piimask.whitelist import add_word, load_whitelist, remove_word
 APP_URI = "ui://pii-masker/app.html"
 APP_MIME = "text/html;profile=mcp-app"
 MASKED_URI_PREFIX = "pii://masked/"
-DEFAULT_HTML_PATH = PLUGIN_ROOT / "ui" / "app.html"
+DEFAULT_HTML_PATH = Path(__file__).resolve().parent / "ui" / "app.html"
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MiB
 

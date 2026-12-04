@@ -1,12 +1,12 @@
 {
   "mcpServers": {
     "pii-masker": {
-      "command": "${PLUGIN_ROOT}/mcp_server.cmd",
+      "command": "${PLUGIN_ROOT}/agy_plugin/mcp_server.cmd",
       "args": [],
       "env": {
         "PYTHONUTF8": "1",
         "PYTHONIOENCODING": "utf-8",
-        "PII_MASKER_APP_HTML": "${PLUGIN_ROOT}/ui/app.html",
+        "PII_MASKER_APP_HTML": "${PLUGIN_ROOT}/agy_plugin/ui/app.html",
         "PII_MASKER_DATA_DIR": "${PLUGIN_DATA}"
       }
     }

@@ -2,10 +2,10 @@
 setlocal
 set "PYTHONIOENCODING=utf-8"
 set "PYTHONUTF8=1"
-set "PYTHONUNBUFFERED=1"
 
-set "PY=%~dp0.venv\Scripts\python.exe"
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+set "PY=%ROOT%\.venv\Scripts\python.exe"
 if not exist "%PY%" set "PY=python"
 
-"%PY%" -u "%~dp0piimask\mcp_server.py"
+"%PY%" "%~dp0post_invoc.py"
 exit /b %ERRORLEVEL%
