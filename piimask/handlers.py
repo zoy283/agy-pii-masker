@@ -457,14 +457,17 @@ def _mask_cell_text(cell, type_: str, masker: Masker, res: FileResult) -> None:
         if not p.runs:
             continue
         full = "".join(r.text for r in p.runs)
-        value = full.strip()
-        if len(value) < 2:
+        if len(full.strip()) < 2:
             continue
-        token = masker.token_for(value, type_, res.stats)
-        p.runs[0].text = token
-        for r in p.runs[1:]:
-            r.text = ""
-        _audit(token, masker, res)
+        masked = masker.mask_cell(full, type_, res.stats).text
+        if masked != full:
+            p.runs[0].text = masked
+            for r in p.runs[1:]:
+                r.text = ""
+            _audit(masked, masker, res)
+        elif masker.whitelisted_hits:
+            res.whitelisted.extend(masker.whitelisted_hits)
+            masker.whitelisted_hits = []
 
 
 def _handle_table(table, masker: Masker, action: str, res: FileResult) -> None:

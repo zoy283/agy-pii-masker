@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
@@ -395,6 +396,7 @@ class NERDetector:
     """中文命名实体识别器（单例 / 懒加载）。"""
 
     _instance: Optional[NERDetector] = None
+    _instance_lock = threading.Lock()
 
     def __init__(self, model_dir: Optional[Path] = None) -> None:
         self.model_dir = model_dir or DEFAULT_MODEL_DIR
@@ -422,11 +424,13 @@ class NERDetector:
         if not is_ner_available():
             return None
         if cls._instance is None:
-            inst = cls()
-            if inst._init_model():
-                cls._instance = inst
-            else:
-                return None
+            with cls._instance_lock:
+                if cls._instance is None:
+                    inst = cls()
+                    if inst._init_model():
+                        cls._instance = inst
+                    else:
+                        return None
         return cls._instance
 
     def _init_model(self) -> bool:

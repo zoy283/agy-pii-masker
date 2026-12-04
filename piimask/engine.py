@@ -949,7 +949,7 @@ class Masker:
         if self.blacklist and value in self.blacklist:
             effective_type = "CUSTOM"
         elif self.use_vault_terms:
-            v_map = self._vault_term_map()
+            v_map, _ = self._vault_term_map_and_index()
             if value in v_map:
                 effective_type = v_map[value]
 
@@ -995,24 +995,6 @@ class Masker:
         return token
 
     # -- 还原 -------------------------------------------------------------
-    def _restore_regex(self, regex: re.Pattern, text: str, annotate: bool = False) -> str:
-        def _rep(m: re.Match) -> str:
-            type_ = m.group(1).upper()
-            n = int(m.group(2))
-            value = self.vault.value_of_parts(type_, n)
-            if value is None:
-                self.restore_stats["missing"] += 1
-                if len(self.restore_stats["missing_tokens"]) < 20:
-                    self.restore_stats["missing_tokens"].append(m.group(0))
-                return m.group(0)
-            self.restore_stats["restored"] += 1
-            if annotate:
-                canonical = f"[[{type_}_{n}]]"
-                return f"{value}({canonical})"
-            return value
-
-        return regex.sub(_rep, text)
-
     def restore_text(self, text: str, annotate: bool = False) -> str:
         # 统一单遍 iter_tokens 替换：
         # 1) annotate=True 时避免将 value([[TYPE_1]]) 中的 [[TYPE_1]] 二次替换；
