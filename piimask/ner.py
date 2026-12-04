@@ -76,7 +76,7 @@ _ASCII_TECH_NOISE = frozenset({
     "python", "java", "jdk", "chrome", "postgres", "core", "auth", "service",
 })
 
-_GENERIC_ENTITY_NOISE = frozenset({
+GENERIC_ENTITY_NOISE = frozenset({
     "董事会", "监事会", "股东大会", "代表大会", "管理组", "工作组", "项目组",
     "互联网公司", "房地产公司", "科技公司", "贸易公司", "商业银行", "地方政府",
     "人民法院", "基层法院", "审计委员会", "律师事务所", "会计师事务所",
@@ -107,6 +107,7 @@ _GENERIC_ENTITY_NOISE = frozenset({
     "客户", "对方", "甲方", "乙方", "丙方", "原告", "被告", "第三人",
     "中华人民共和国", "中国", "全国", "国际",
 })
+_GENERIC_ENTITY_NOISE = GENERIC_ENTITY_NOISE
 
 _EDGE_STRIP_CHARS = " \t\r\n，,。；;：:、!！?？\"'“”‘’`·•"
 

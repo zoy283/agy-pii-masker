@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from . import places, rules
 from .rules import Span, priority_of
@@ -287,7 +288,7 @@ def _strip_region_prefix(s: str) -> str:
 
 
 def _is_valid_project_stem(stem: str) -> bool:
-    if len(stem) < 4 or stem in _GENERIC_DERIVED_NOISE or stem in rules._ORG_GENERIC_EXACT:
+    if len(stem) < 4 or stem in _GENERIC_DERIVED_NOISE or stem in rules.ORG_GENERIC_EXACT:
         return False
     if stem in _GENERIC_BRAND_WORDS:
         return False
@@ -350,7 +351,7 @@ def _derive_entity_aliases(value: str, ent_type: str) -> Tuple[List[Tuple[str, s
             or not all(_CJK_SINGLE_CHAR_RE.match(ch) for ch in brand)
             or brand in _GENERIC_BRAND_WORDS
             or brand in _REGION_PROVINCES
-            or brand in rules._ORG_GENERIC_EXACT
+            or brand in rules.ORG_GENERIC_EXACT
         ):
             return [], []
 
@@ -358,7 +359,7 @@ def _derive_entity_aliases(value: str, ent_type: str) -> Tuple[List[Tuple[str, s
             len(core) >= 4
             and core != val
             and core not in _GENERIC_DERIVED_NOISE
-            and core not in rules._ORG_GENERIC_EXACT
+            and core not in rules.ORG_GENERIC_EXACT
         ):
             auto_terms.append((core, "ORG"))
         if 2 <= len(brand) <= 3 and brand != core and brand != val:
@@ -449,9 +450,9 @@ def consolidate_ner_alerts(
     if not alerts:
         return []
     try:
-        from .ner import _GENERIC_ENTITY_NOISE
+        from .ner import GENERIC_ENTITY_NOISE
     except Exception:
-        _GENERIC_ENTITY_NOISE = frozenset()
+        GENERIC_ENTITY_NOISE = frozenset()
 
     # Step 1: 过滤无效、泛称、插空残片与已完全脱敏词条，并按同紧凑文本保留最高优先级类型
     best_by_compact: Dict[str, Tuple[int, str, str]] = {}
@@ -461,14 +462,14 @@ def consolidate_ner_alerts(
         val = str(raw_v or "").strip()
         if len(val) < 2 or rules.is_token(val):
             continue
-        if val in _GENERIC_ENTITY_NOISE or val in rules._ORG_GENERIC_EXACT:
+        if val in GENERIC_ENTITY_NOISE or val in rules.ORG_GENERIC_EXACT:
             continue
         if _CJK_SPACE_GAP_RE.search(val):
             toks = [tok for tok in _HSPACE_RE.split(val) if tok]
             if sum(1 for tok in toks if len(tok) == 1 and _CJK_SINGLE_CHAR_RE.match(tok)) >= 2:
                 continue
         compact = _compact_cjk_spaces(val)[0]
-        if len(compact) < 2 or compact in _GENERIC_ENTITY_NOISE or compact in rules._ORG_GENERIC_EXACT:
+        if len(compact) < 2 or compact in GENERIC_ENTITY_NOISE or compact in rules.ORG_GENERIC_EXACT:
             continue
         if masked_compacts and compact in masked_compacts:
             continue
@@ -677,6 +678,19 @@ class Masker:
             self._doc_review_terms.clear()
             self._doc_review_ver += 1
 
+    @contextmanager
+    def document_scope(self, preseed_text: Optional[str] = None) -> Iterator[None]:
+        """管理单文档作用域：可选预收集强定义实体，退出时自动清理文档词表。"""
+        if preseed_text is not None:
+            self.preseed_document_terms(preseed_text)
+        else:
+            self.clear_document_terms()
+            self._in_document_scope = True
+        try:
+            yield
+        finally:
+            self.clear_document_terms()
+
     def register_document_term(self, value: str, ent_type: str) -> None:
         """登记当前文档内明确定义的高专指实体（仅服务于本文件内前后一致性）。"""
         val = str(value or "").strip()
@@ -685,7 +699,7 @@ class Masker:
             return
         if val in self.blacklist or val in self.whitelist:
             return
-        if val in rules._ORG_GENERIC_EXACT:
+        if val in rules.ORG_GENERIC_EXACT:
             return
         if t == "PROJECT":
             if val.endswith(("项目", "工程")) and len(val) >= 5:
@@ -1178,9 +1192,9 @@ class Masker:
             _append(pair)
         if not hits:
             return []
-        return consolidate_ner_alerts(hits, masked_compacts=self._masked_compact_set())
+        return consolidate_ner_alerts(hits, masked_compacts=self.masked_compact_set())
 
-    def _masked_compact_set(self) -> set[str]:
+    def masked_compact_set(self) -> set[str]:
         out: set[str] = set()
         for entry in getattr(self.vault, "entries", ()):
             val = str(entry.get("value") or "").strip()
@@ -1191,3 +1205,6 @@ class Masker:
             if val:
                 out.add(_compact_cjk_spaces(val)[0])
         return out
+
+    def _masked_compact_set(self) -> set[str]:
+        return self.masked_compact_set()
