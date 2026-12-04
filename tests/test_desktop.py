@@ -34,19 +34,20 @@ from desktop.clipboard import (
     copy_files_to_clipboard,
 )
 from desktop.main import DesktopBridge, open_external_url
+from desktop.service import (
+    PrivacyService,
+    load_desktop_state,
+    resolve_desktop_data_dir,
+)
 from desktop.watcher import DownloadsWatcher, get_downloads_dir, is_candidate_download
-from piimask.blacklist import add_word as bl_add, load_blacklist
 from piimask.engine import Masker
 from piimask.places import reload_places
-from piimask.service import PrivacyService
 from piimask.session import (
-    load_desktop_state,
     load_shared_state,
-    resolve_desktop_data_dir,
     save_shared_state,
 )
 from piimask.vault import Vault
-from piimask.whitelist import load_whitelist
+from piimask.wordlist import add_blacklist_word as bl_add, load_blacklist, load_whitelist
 
 
 class TestDesktopV21(unittest.TestCase):
@@ -431,9 +432,9 @@ class TestDesktopV21(unittest.TestCase):
                     self.assertEqual(resolve_desktop_data_dir(), self.base / "plugin_data")
 
             with patch("piimask.session.is_agy_plugin_installed", return_value=False):
-                from piimask import session as sess
+                from desktop import service as dsk_svc
 
-                with patch.object(sess, "_default_desktop_data_dir", return_value=self.base / "standalone_data"):
+                with patch.object(dsk_svc, "_default_desktop_data_dir", return_value=self.base / "standalone_data"):
                     self.assertEqual(resolve_desktop_data_dir(), self.base / "standalone_data")
 
 

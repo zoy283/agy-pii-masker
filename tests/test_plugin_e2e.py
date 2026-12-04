@@ -31,7 +31,11 @@ from piimask.restore_service import (
     restore_file_to_dir,
 )
 from piimask.vault import Vault
-from piimask.whitelist import add_word, load_whitelist, remove_word
+from piimask.wordlist import (
+    add_whitelist_word as add_word,
+    load_whitelist,
+    remove_whitelist_word as remove_word,
+)
 
 
 def _extract_md_links(md_text: str) -> list[tuple[str, str]]:
@@ -89,7 +93,7 @@ class TestPluginE2E(unittest.TestCase):
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         proc = subprocess.run(
-            [sys.executable, str(ROOT / "hooks" / "post_invoc.py")],
+            [sys.executable, str(ROOT / "agy_plugin" / "post_invoc.py")],
             input=json.dumps(payload, ensure_ascii=False),
             capture_output=True,
             text=True,
@@ -250,7 +254,7 @@ class TestPluginE2E(unittest.TestCase):
         env["PYTHONIOENCODING"] = "utf-8"
 
         proc = subprocess.Popen(
-            [sys.executable, "-u", str(ROOT / "piimask" / "mcp_server.py")],
+            [sys.executable, "-u", str(ROOT / "agy_plugin" / "mcp_server.py")],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -691,7 +695,7 @@ class TestPluginE2E(unittest.TestCase):
         env["PYTHONIOENCODING"] = "utf-8"
 
         proc = subprocess.Popen(
-            [sys.executable, "-u", str(ROOT / "piimask" / "mcp_server.py")],
+            [sys.executable, "-u", str(ROOT / "agy_plugin" / "mcp_server.py")],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -771,7 +775,7 @@ class TestPluginE2E(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_8_ner_audit_pending_review_and_resolve(self):
         from unittest.mock import patch
-        from piimask import mcp_server
+        from agy_plugin import mcp_server
 
         data_dir = self.base / "ner_review_data"
         wl_file = self.base / "ner_review_wl.json"
@@ -819,7 +823,7 @@ class TestPluginE2E(unittest.TestCase):
         env["PYTHONIOENCODING"] = "utf-8"
 
         proc = subprocess.Popen(
-            [sys.executable, "-u", str(ROOT / "piimask" / "mcp_server.py")],
+            [sys.executable, "-u", str(ROOT / "agy_plugin" / "mcp_server.py")],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -1015,7 +1019,7 @@ class TestPluginE2E(unittest.TestCase):
         env["PYTHONIOENCODING"] = "utf-8"
 
         proc = subprocess.Popen(
-            [sys.executable, "-u", str(ROOT / "piimask" / "mcp_server.py")],
+            [sys.executable, "-u", str(ROOT / "agy_plugin" / "mcp_server.py")],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -1059,13 +1063,13 @@ class TestPluginE2E(unittest.TestCase):
         self.assertEqual(restored_after, [])
 
     # ------------------------------------------------------------------
-    # 测试 10：前端 ui/app.html 会话隔离与安全静态契约校验
+    # 测试 10：前端 agy_plugin/ui/app.html 会话隔离与安全静态契约校验
     # ------------------------------------------------------------------
     def test_10_ui_session_isolation_static_contract(self):
-        html = (ROOT / "ui" / "app.html").read_text(encoding="utf-8")
+        html = (ROOT / "agy_plugin" / "ui" / "app.html").read_text(encoding="utf-8")
         # 禁用残留检查
         for forbidden in ("mockFiles", "mockWhitelist", "UI 预览", "清空映射库", "innerHTML", "data.attachedFiles", "data.modelContext", "refreshRestored", "↻"):
-            self.assertNotIn(forbidden, html, f"Forbidden token found in ui/app.html: {forbidden}")
+            self.assertNotIn(forbidden, html, f"Forbidden token found in agy_plugin/ui/app.html: {forbidden}")
 
         # init() 与 refreshState() 中绝不可调用 syncModelContext 或 ui/update-model-context
         init_m = re.search(r"async function init\(\)\s*\{(.*?)initPromise = init\(\);", html, re.S)

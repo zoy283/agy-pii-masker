@@ -20,8 +20,7 @@ from docx import Document
 from openpyxl import Workbook
 from pptx import Presentation
 
-from hooks import post_invoc
-from piimask import mcp_server
+from agy_plugin import mcp_server, post_invoc
 from piimask.engine import Masker
 from piimask.handlers import FileResult, extract_all_text, process
 from piimask.ner import NERDetector

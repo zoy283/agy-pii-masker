@@ -24,14 +24,15 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.comments import Comment
 from openpyxl.workbook.defined_name import DefinedName
 
-from hooks import post_invoc
-from piimask import mcp_server, office_bridge, segmenter
+from agy_plugin import mcp_server, post_invoc
+from desktop.service import PrivacyService
+from piimask import office_bridge, segmenter
 from piimask.cli import cmd_restore
 from piimask.engine import Masker
 from piimask.handlers import FileResult, extract_all_text, process
 from piimask.ner import NERDetector
 from piimask.restore_service import file_needs_restore, restore_file_guarded, restore_file_to_dir
-from piimask.service import PrivacyService, apply_ner_review, mask_managed_file
+from piimask.service import apply_ner_review, mask_managed_file
 from piimask.vault import Vault
 
 
@@ -479,19 +480,24 @@ class TestAuditFixes(unittest.TestCase):
         sync_ps = (ROOT / "scripts" / "sync_plugin.ps1").read_text(encoding="utf-8")
         inst_ps = (ROOT / "scripts" / "install.ps1").read_text(encoding="utf-8")
         inst_sh = (ROOT / "install.sh").read_text(encoding="utf-8")
+        deploy_py = (ROOT / "scripts" / "deploy_plugin.py").read_text(encoding="utf-8")
 
-        for content in (sync_ps, inst_ps):
-            self.assertIn(r"piimask\handlers.py", content)
-            self.assertIn(r"piimask\rules.py", content)
-        self.assertIn("piimask/handlers.py", inst_sh)
-        self.assertIn("piimask/rules.py", inst_sh)
+        for content in (sync_ps, inst_ps, inst_sh):
+            self.assertIn("deploy_plugin.py", content)
+        for obs in (
+            "piimask/handlers.py",
+            "piimask/rules.py",
+            "piimask/mcp_server.py",
+            "piimask/whitelist.py",
+            "piimask/blacklist.py",
+        ):
+            self.assertIn(obs, deploy_py)
 
     # ------------------------------------------------------------------
     # 6. 精准服务层收敛：mask_managed_file / apply_ner_review / restore_file_guarded
     # ------------------------------------------------------------------
     def test_service_layer_convergence_use_cases(self) -> None:
-        from piimask.blacklist import save_blacklist
-        from piimask.whitelist import load_whitelist, save_whitelist
+        from piimask.wordlist import load_whitelist, save_blacklist, save_whitelist
 
         data_dir = self.base / "conv_data"
         masked_dir = data_dir / "masked"

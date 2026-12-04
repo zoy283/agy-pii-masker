@@ -79,6 +79,13 @@
 | `89ff343` | `fix(restore,security,scripts): close filename-only restore, renew hot mappings, clear caches, clean obsolete scripts` | 验收闭环 |
 | `bcd0879` | `fix(handlers,office_bridge): extract secondary XML, rewrite xlsx formula refs, fast-fail encrypted OLE, add audit tests` | 验收闭环 |
 | `bbe4338` | `refactor(service,mcp,hook): converge file masking, NER review, and guarded restore use cases` | 服务层收敛 |
+| `5c021e2` | `docs: record service-layer convergence and 67-test verification in execution report` | 服务层收敛报告 |
+| `66eb046` | `docs: add directory restructuring and simplification plan` | 目录重构方案 |
+| `d2a6c2e` | `refactor(plugin): consolidate Antigravity plugin assets into agy_plugin/` | 目录重构阶段 1 |
+| `e56fe1d` | `refactor(deploy): unify plugin packaging via whitelist scripts/deploy_plugin.py` | 目录重构阶段 2 |
+| `7aec181` | `refactor(desktop,core): move PrivacyService and desktop state from piimask to desktop/service.py` | 目录重构阶段 3 |
+| `cb9f5ed` | `refactor(core): merge whitelist.py and blacklist.py into piimask/wordlist.py` | 目录重构阶段 4 |
+| `a63ddfb` | `chore(scripts): move ad-hoc debug and profiling scripts from tests/ to scripts/dev/` | 目录重构阶段 5 |
 
 ---
 
@@ -118,3 +125,46 @@
    结果：3 项模型文件全部 `[OK]`（Exit 0）。
 
 > 注：工作区既有未提交修改 `start_desktop.bat` 在全流程中严格保持未触动；本机全局插件目录未执行同步。
+
+---
+
+## 七、目录结构重构与逻辑简化闭环（[directory-refactor-plan.md](./directory-refactor-plan.md)）
+
+按评审批准后的方案分 6 个独立阶段完成代码与目录对称收敛，每个阶段均重新核对下一阶段清单并独立提交 Git：
+
+| 阶段 | 核心变更内容 | 主要产物 / 变动范围 | Git Commit |
+| --- | --- | --- | --- |
+| **阶段 1** | 收拢 Antigravity 插件资产至 `agy_plugin/`（与 `desktop/` 对称），消除顶层单文件 `hooks/`、`ui/`、`rules/` 目录与根目录内部 `.cmd`/清单 | [agy_plugin/__init__.py](../agy_plugin/__init__.py)、[mcp_server.py](../agy_plugin/mcp_server.py)、[post_invoc.py](../agy_plugin/post_invoc.py)、[app.html](../agy_plugin/ui/app.html)、[plugin.json](../agy_plugin/plugin.json)、[mcp_config.json](../agy_plugin/mcp_config.json)、[hooks.json](../agy_plugin/hooks.json)、[AGENTS.md](../agy_plugin/rules/AGENTS.md)、`*.cmd` | `d2a6c2e` |
+| **阶段 2** | 抽离纯标准库白名单部署内核 `deploy_plugin.py`，`sync_plugin.ps1` / `install.ps1` / `install.sh` 瘦身为调用包装；绝不拷入 `desktop/`、`docs/`、`tests/` 等非插件资产 | [scripts/deploy_plugin.py](../scripts/deploy_plugin.py)、[scripts/sync_plugin.ps1](../scripts/sync_plugin.ps1)、[scripts/install.ps1](../scripts/install.ps1)、[install.sh](../install.sh) | `e56fe1d` |
+| **阶段 3** | 将 Desktop 专属 `PrivacyService` 与 `desktop_state.json` / `resolve_desktop_data_dir()` 从 `piimask/` 迁回 [desktop/service.py](../desktop/service.py)；公开 `apply_workspace_scope()` 并清理 `session.py` 4 个零引用旧桩 | [desktop/service.py](../desktop/service.py)、[piimask/service.py](../piimask/service.py)、[piimask/session.py](../piimask/session.py)、[desktop/main.py](../desktop/main.py)、[desktop/clipboard.py](../desktop/clipboard.py)、[desktop/watcher.py](../desktop/watcher.py) | `7aec181` |
+| **阶段 4** | 合并 `whitelist.py` 与 `blacklist.py` 至 [piimask/wordlist.py](../piimask/wordlist.py) 并删除两份镜像薄壳 | [piimask/wordlist.py](../piimask/wordlist.py)、[piimask/engine.py](../piimask/engine.py)、[piimask/cli.py](../piimask/cli.py)、[piimask/service.py](../piimask/service.py)、[agy_plugin/mcp_server.py](../agy_plugin/mcp_server.py)、[desktop/service.py](../desktop/service.py) | `cb9f5ed` |
+| **阶段 5** | 将 `tests/` 下 6 个研发期手工调试/基准脚本迁至 `scripts/dev/` 并修正上级三级 `ROOT` 路径 | [scripts/dev/](../scripts/dev/debug_spans.py) | `a63ddfb` |
+| **阶段 6** | 迁移全部测试导入与路径断言，新增 [tests/test_deploy_plugin.py](../tests/test_deploy_plugin.py) 覆盖 Windows/POSIX 部署、白名单隔离、词表保护、升级残留清理与 `--dry-run`，并同步更新 [README.md](../README.md) | [tests/test_deploy_plugin.py](../tests/test_deploy_plugin.py)、[README.md](../README.md) 与 6 个测试文件 | 本阶段提交 |
+
+### 7.1 重构后最终全链路验证结果（所有 `.py` 代码最终修改后执行）
+
+1. **全量单元测试（含新增部署隔离测试）**：
+   ```powershell
+   .\.venv-desktop\Scripts\python.exe -m unittest tests/test_p0_fixes.py tests/test_p1_fixes.py tests/test_p2_security.py tests/test_audit_fixes.py tests/test_plugin_e2e.py tests/test_desktop.py tests/test_ner.py tests/test_adversarial_regression.py tests/test_deploy_plugin.py
+   ```
+   结果：**`Ran 71 tests in 22.983s — OK`**。
+2. **CLI 端到端样本检查**：
+   ```powershell
+   .\.venv-desktop\Scripts\python.exe tests/run_checks.py
+   ```
+   结果：**`32/32 项通过`**（Exit 0）。
+3. **Desktop 桌面端 WebView2 冒烟测试**（临时隔离 `PII_MASKER_DATA_DIR`，测完已清理）：
+   ```powershell
+   .\.venv-desktop\Scripts\python.exe -m desktop.main --smoke-test
+   ```
+   结果：`{"ok": true, "hasScript": 0, "textOk": true, "badLinks": 0, "hasExtLink": true, "xss": false, "vaultEntries": 0}`（Exit 0）。
+4. **插件同步脚本 DryRun 实测**（指向 `$env:TEMP\piimask_deploy_dryrun`）：
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sync_plugin.ps1 -TargetDir "$env:TEMP\piimask_deploy_dryrun" -DryRun
+   ```
+   结果：`平台=windows, 同步文件=43, 保留配置=0, 清理残留=0`（Exit 0，且目标临时目录未被创建）。
+5. **NER 模型清单校验**：
+   ```powershell
+   .\.venv-desktop\Scripts\python.exe scripts/fetch_ner_model.py --verify-only
+   ```
+   结果：3 项模型文件全部 `[OK]`（Exit 0）。

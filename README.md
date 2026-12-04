@@ -110,24 +110,34 @@ pii-mask.cmd restore out\masked
 pii-masker/
 ├── install.bat / install.sh       # Antigravity 插件一键安装脚本
 ├── start_desktop.bat / .sh        # 独立桌面置顶工作台启动脚本
-├── piimask/                       # 核心引擎与服务层
+├── pii-mask.cmd                   # 独立命令行快捷入口
+├── piimask/                       # 核心引擎、无状态服务与独立 CLI
 │   ├── rules/                     # 按领域拆分的 27 类规则包（personal/org_place/finance_tax）
 │   ├── handlers/                  # 按格式拆分的文件处理器包（text/csv/docx/xlsx/pptx/pdf）
 │   ├── engine.py / ner.py         # 三态仲裁脱敏引擎与本地 ONNX NER 推理
-│   ├── service.py / restore_service.py # 统一脱敏/还原服务与原子落盘
-│   ├── vault.py / session.py      # 可逆映射库（支持 DPAPI 加密与跨进程锁）与作用域管理
-│   ├── wordlist.py                # 通用黑白名单持久化组件
-│   ├── mcp_server.py / cli.py     # MCP App 服务端与独立 CLI
-├── desktop/                       # pywebview 桌面伴侣端（剪贴板/Downloads 监听与纯 DOM UI）
-├── hooks/                         # PostInvocation 对话后零回流自动还原钩子
-├── ui/                            # Antigravity MCP 侧边面板纯 DOM 前端
-├── rules/                         # 云端模型占位符保护规范
-├── docs/                          # 架构评估报告与演进路线图
-├── scripts/                       # 部署、同步与 NER 模型校验脚本
+│   ├── service.py / restore_service.py # 无状态脱敏/还原/NER 复核用例
+│   ├── vault.py / session.py      # 可逆映射库（支持 DPAPI 加密与跨进程锁）与共享作用域管理
+│   ├── wordlist.py                # 统一白名单/黑名单持久化与快捷接口
+│   └── cli.py / __main__.py       # 独立 CLI（python -m piimask）
+├── agy_plugin/                    # Antigravity 插件端（与 desktop/ 对称）
+│   ├── plugin.json / mcp_config.json / hooks.json
+│   ├── mcp_server.py / post_invoc.py  # MCP App 服务端与 PostInvocation 零回流钩子
+│   ├── rules/AGENTS.md            # 云端模型占位符保护规范
+│   └── ui/app.html                # Antigravity 侧边面板纯 DOM 前端
+├── desktop/                       # 独立桌面工作台端（与 agy_plugin/ 对称）
+│   ├── main.py / service.py       # pywebview 窗口与 PrivacyService（含 desktop_state.json）
+│   ├── clipboard.py / watcher.py  # 系统文件剪贴板与 Downloads 自动还原监听
+│   └── ui/index.html              # 桌面端纯 DOM 前端
+├── docs/                          # 架构评估、演进路线图与目录重构方案
+├── scripts/
+│   ├── deploy_plugin.py           # 统一白名单插件部署内核
+│   ├── install.ps1 / sync_plugin.ps1 # Windows 安装与同步薄外壳
+│   ├── fetch_ner_model.py         # NER 模型清单校验/拉取脚本
+│   └── dev/                       # 研发期手工调试与性能剖析脚本
 ├── vendor/
 │   ├── models/ner/                # 离线量化中文 NER 模型（含 manifest.json SHA-256 清单）
 │   └── pypdf/                     # 离线环境 PDF 解析兜底依赖（常规安装以 requirements.txt 为准）
-└── tests/                         # 自动化测试、P0/P1/P2 回归与对抗验证套件
+└── tests/                         # 自动化单元测试、部署隔离测试与 run_checks.py 验收套件
 ```
 
 ## 开源许可与免责声明

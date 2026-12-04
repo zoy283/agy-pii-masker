@@ -23,13 +23,16 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.comments import Comment
 from pptx import Presentation
 
-from hooks import post_invoc
-from piimask import mcp_server
-from piimask.blacklist import load_blacklist
+from agy_plugin import mcp_server, post_invoc
 from piimask.engine import Masker
 from piimask.handlers import FileResult, extract_all_text, process
 from piimask.vault import Vault
-from piimask.whitelist import add_word as wl_add, load_whitelist, remove_word as wl_remove
+from piimask.wordlist import (
+    add_whitelist_word as wl_add,
+    load_blacklist,
+    load_whitelist,
+    remove_whitelist_word as wl_remove,
+)
 
 
 class TestP1Fixes(unittest.TestCase):
@@ -85,7 +88,7 @@ class TestP1Fixes(unittest.TestCase):
             res_rm = mcp_server._handle_tool_call("app_blacklist_remove", {"word": "绝密代号Alpha"})
             self.assertEqual(res_rm["structuredContent"]["blacklist"], [])
 
-        ui_html = (ROOT / "ui" / "app.html").read_text(encoding="utf-8")
+        ui_html = (ROOT / "agy_plugin" / "ui" / "app.html").read_text(encoding="utf-8")
         self.assertNotIn("innerHTML", ui_html)
         self.assertIn("app_blacklist_add", ui_html)
         self.assertIn("app_blacklist_remove", ui_html)

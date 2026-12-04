@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sys
 import tempfile
 import time
 from datetime import datetime
@@ -29,6 +28,24 @@ DEFAULT_MASKED_TTL_DAYS = 7
 DEFAULT_VAULT_TTL_DAYS = 30
 
 _T = TypeVar("_T")
+
+
+def is_agy_plugin_installed() -> bool:
+    """检测本机是否已安装 Antigravity pii-masker 插件。"""
+    return (AGY_PLUGIN_INSTALL_DIR / "plugin.json").is_file() or DEFAULT_PLUGIN_DATA.exists()
+
+
+def resolve_scoped_dir(base_dir: Path, scope: str) -> Path:
+    """将基础数据目录隔离到按 scope（工作区路径或项目标识）哈希的子目录下。"""
+    cleaned = str(scope or "").strip()
+    if not cleaned:
+        return base_dir
+    try:
+        norm = os.path.normcase(os.path.abspath(cleaned)) if (os.path.sep in cleaned or "/" in cleaned or ":" in cleaned) else cleaned.lower()
+    except Exception:
+        norm = cleaned.lower()
+    digest = hashlib.sha1(norm.encode("utf-8")).hexdigest()[:12]
+    return base_dir / "scopes" / digest
 
 
 def apply_workspace_scope(d: Path) -> Path:

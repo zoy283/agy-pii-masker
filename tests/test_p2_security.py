@@ -15,11 +15,11 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from desktop.service import PrivacyService, resolve_desktop_data_dir
 from piimask import segmenter
 from piimask.ner import NERDetector
 from piimask.restore_service import restore_file_to_dir
-from piimask.service import PrivacyService
-from piimask.session import get_data_dir, resolve_desktop_data_dir
+from piimask.session import get_data_dir
 from piimask.vault import Vault
 
 
