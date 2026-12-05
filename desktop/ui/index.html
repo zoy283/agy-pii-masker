@@ -214,24 +214,6 @@
       flex-shrink: 0;
     }
 
-    .vault-badge {
-      font-size: 10.5px;
-      font-weight: 500;
-      color: var(--text-tertiary);
-      background: var(--bg-subtle);
-      border: 1px solid var(--border-primary);
-      border-radius: 999px;
-      padding: 1px 6px;
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-
-    .vault-badge.has-items {
-      color: var(--text-info);
-      background: var(--bg-info);
-      border-color: transparent;
-    }
-
     .top-actions {
       display: flex;
       align-items: center;
@@ -1000,16 +982,19 @@
     }
 
     .reader-dot {
-      width: 7px;
-      height: 7px;
+      width: 8px;
+      height: 8px;
       border-radius: 50%;
-      background: var(--text-tertiary);
-      opacity: 0.6;
+      background: transparent;
+      border: 1.5px solid var(--text-success);
+      opacity: 0.75;
       flex-shrink: 0;
+      transition: background 0.15s ease, opacity 0.15s ease, box-shadow 0.15s ease;
     }
 
     .reader-dot.active {
       background: var(--text-success);
+      border-color: var(--text-success);
       opacity: 1;
       box-shadow: 0 0 0 3px var(--bg-success);
     }
@@ -1104,7 +1089,6 @@
         </span>
         <span>隐私保护</span>
       </div>
-      <span id="vaultBadge" class="vault-badge" title="隐私映射库已收录敏感词条数">词库 0</span>
     </div>
 
     <div class="top-actions">
@@ -1112,9 +1096,8 @@
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="9" y="2" width="6" height="4" rx="1"/>
           <path d="M9 4H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/>
-          <path d="M9 14l2 2 4-4"/>
         </svg>
-        <span>剪贴板</span>
+        <span>脱敏</span>
       </button>
 
       <button id="btnAutoOverwrite" class="btn-top" type="button" title="开启后，剪贴板命中含已知占位符的 AI 回复时自动覆写为明文">
@@ -1267,7 +1250,7 @@
 
   <!-- Lower Zone: Adaptive Plaintext Reader Dock -->
   <section id="readerDock" class="reader-dock" aria-label="明文阅读区">
-    <div id="readerBar" class="reader-bar">
+    <div id="readerBar" class="reader-bar" title="剪贴板监听中，复制含占位符回复自动还原">
       <div class="reader-status">
         <span id="readerDot" class="reader-dot"></span>
         <span id="readerSummary">明文阅读区</span>
@@ -1357,7 +1340,6 @@
       };
 
       // DOM elements
-      const vaultBadge = document.getElementById('vaultBadge');
       const btnOnTop = document.getElementById('btnOnTop');
       const btnAutoOverwrite = document.getElementById('btnAutoOverwrite');
       const btnMaskClipboard = document.getElementById('btnMaskClipboard');
@@ -1476,30 +1458,6 @@
         return err.message || '操作失败';
       }
 
-      function formatSize(bytes) {
-        const n = Number(bytes) || 0;
-        if (n < 1024) return n + ' B';
-        if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
-        return (n / 1048576).toFixed(1) + ' MB';
-      }
-
-      function renderVaultStats() {
-        const entries = Number(state.vaultStats && state.vaultStats.entries) || 0;
-        const files = Number(state.vaultStats && state.vaultStats.files) || 0;
-        vaultBadge.textContent = `词库 ${entries}`;
-        vaultBadge.classList.toggle('has-items', entries > 0);
-        vaultBadge.title = `隐私映射库已收录 ${entries} 条敏感词映射（关联 ${files} 个文件）`;
-      }
-
-      function refreshVaultStats() {
-        adapter.getState().then((st) => {
-          if (st && st.vaultStats) {
-            state.vaultStats = st.vaultStats;
-            renderVaultStats();
-          }
-        }).catch(() => {});
-      }
-
       function applyOptionsUI() {
         const onTop = Boolean(state.onTop);
         btnOnTop.classList.toggle('active', onTop);
@@ -1599,7 +1557,6 @@
             const res = await adapter.copyFileToClipboard(filePath);
             if (res && res.ok) {
               setButtonCopiedFeedback(copyBtn, resetCopyLabel);
-              showToast('已复制文件', 'success');
             } else {
               showToast((res && res.error) || '复制失败，请从目录拖入', 'warning');
             }
@@ -1631,7 +1588,7 @@
         return actions;
       }
 
-      async function handleNerResolve(container, jobId, actionsPayload, msg) {
+      async function handleNerResolve(container, jobId, actionsPayload) {
         const btns = Array.from(container.querySelectorAll('button'));
         btns.forEach((b) => { b.disabled = true; });
         try {
@@ -1641,14 +1598,11 @@
           if (Array.isArray(res.blacklist)) state.blacklist = res.blacklist;
           renderLists();
           renderMaskedFiles();
-          refreshVaultStats();
           const updated = res.file || {};
           if (!updated.pendingReview && res.clipboardCopied) {
-            showToast(`${msg}，已复制文件`, 'success');
+            showToast('已复制文件', 'success');
           } else if (!updated.pendingReview && res.clipboardError) {
-            showToast(`${msg}（${res.clipboardError}）`, 'warning');
-          } else {
-            showToast(msg, 'success');
+            showToast(res.clipboardError, 'warning');
           }
         } catch (err) {
           showToast('处理复核项失败：' + formatError(err), 'error');
@@ -1719,11 +1673,12 @@
             status.className = 'ok';
             status.textContent = `● 已脱敏 ${count} 处`;
           }
-          const sizeSpan = document.createElement('span');
-          sizeSpan.textContent = ` · ${formatSize(f.size)}`;
-          meta.append(status, sizeSpan);
+          meta.appendChild(status);
 
-          footer.append(meta, createFileActions(f.maskedPath || ''));
+          footer.appendChild(meta);
+          if (!isPending) {
+            footer.appendChild(createFileActions(f.maskedPath || ''));
+          }
           entry.append(names, footer);
 
           if (isPending) {
@@ -1748,8 +1703,7 @@
               handleNerResolve(
                 review,
                 f.jobId || f.maskedName,
-                { mask: alerts.map((a) => ({ type: a.type, value: a.value })) },
-                `已二次脱敏 ${alerts.length} 项`
+                { mask: alerts.map((a) => ({ type: a.type, value: a.value })) }
               );
             });
 
@@ -1762,8 +1716,7 @@
               handleNerResolve(
                 review,
                 f.jobId || f.maskedName,
-                { ignore: alerts.map((a) => ({ type: a.type, value: a.value })) },
-                '已忽略本次疑似项'
+                { ignore: alerts.map((a) => ({ type: a.type, value: a.value })) }
               );
             });
 
@@ -1814,8 +1767,7 @@
                 handleNerResolve(
                   review,
                   f.jobId || f.maskedName,
-                  { ignore: [{ type: a.type, value: a.value }] },
-                  `已忽略「${a.value}」`
+                  { ignore: [{ type: a.type, value: a.value }] }
                 );
               });
 
@@ -1827,8 +1779,7 @@
                 handleNerResolve(
                   review,
                   f.jobId || f.maskedName,
-                  { whitelist: [a.value] },
-                  `已加白名单「${a.value}」`
+                  { whitelist: [a.value] }
                 );
               });
 
@@ -1840,8 +1791,7 @@
                 handleNerResolve(
                   review,
                   f.jobId || f.maskedName,
-                  { mask: [{ type: a.type, value: a.value }] },
-                  `已脱敏「${a.value}」`
+                  { mask: [{ type: a.type, value: a.value }] }
                 );
               });
 
@@ -2114,6 +2064,7 @@
         btnClearPlain.classList.toggle('hidden', !hasText);
         btnToggleReader.classList.toggle('hidden', !hasText);
         readerBody.classList.toggle('hidden', !state.readerExpanded);
+        readerBar.title = hasText ? '点击展开/收起明文' : '剪贴板监听中，复制含占位符回复自动还原';
         btnToggleReader.classList.toggle('rotated', state.readerExpanded);
         const toggleLabel = state.readerExpanded ? '收起' : '展开';
         btnToggleReader.title = toggleLabel;
@@ -2151,7 +2102,6 @@
           state.maskedFiles = res.maskedFiles;
           renderMaskedFiles();
         }
-        refreshVaultStats();
         if (Array.isArray(res.errors) && res.errors.length > 0) {
           showToast('部分文件脱敏失败：' + res.errors[0].error, 'error');
           return;
@@ -2210,10 +2160,6 @@
               if (Array.isArray(st.restoredFiles)) {
                 state.restoredFiles = st.restoredFiles;
                 renderRestoredFiles();
-              }
-              if (st.vaultStats) {
-                state.vaultStats = st.vaultStats;
-                renderVaultStats();
               }
             }
           }).catch(() => {});
@@ -2310,7 +2256,6 @@
           if (res.empty) {
             showToast('剪贴板无文本', 'info');
           } else if (res.written && res.maskedCount > 0) {
-            refreshVaultStats();
             showToast(`剪贴板已脱敏 ${res.maskedCount} 处`, 'success');
           } else {
             showToast('未命中敏感信息', 'info');
@@ -2421,7 +2366,6 @@
           const res = await adapter.copyPlainText(state.plainText);
           if (res && res.ok) {
             setButtonCopiedFeedback(btnCopyPlain, resetCopyPlainLabel);
-            showToast('已复制明文', 'success');
           } else {
             showToast('复制失败', 'error');
           }
@@ -2448,7 +2392,6 @@
       // ----- Startup -----
       async function init() {
         applyOptionsUI();
-        renderVaultStats();
         renderLists();
         renderMaskedFiles();
         renderRestoredFiles();
@@ -2467,7 +2410,6 @@
             state.maskedDir = st.maskedDir || '';
             state.restoredDir = st.restoredDir || '';
             applyOptionsUI();
-            renderVaultStats();
             renderLists();
             renderMaskedFiles();
             renderRestoredFiles();
