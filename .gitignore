@@ -30,3 +30,8 @@ samples/
 whitelist.json
 blacklist.json
 desktop_state.json
+
+# CRAP 检查临时产物（保留脚本）
+crap_check/.coverage
+crap_check/coverage.json
+crap_check/report.txt

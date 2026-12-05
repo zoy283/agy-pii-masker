@@ -173,6 +173,129 @@ def mask_managed_file(
     }
 
 
+def _parse_mask_entry(entry: Any) -> Optional[Tuple[str, str]]:
+    """解析单条补脱敏配置（dict 或 str），返回 (TYPE, value)。"""
+    if isinstance(entry, dict):
+        val = str(entry.get("value", "")).strip()
+        t = str(entry.get("type", "ORG")).strip().upper() or "ORG"
+    elif isinstance(entry, str):
+        val = entry.strip()
+        t = "ORG"
+    else:
+        return None
+    return (t, val) if val else None
+
+
+def _parse_actions_dict(
+    actions: Dict[str, Any],
+    ignore_pairs: set[Tuple[Optional[str], str]],
+    whitelist_vals: List[str],
+    mask_entities: List[Tuple[str, str]],
+) -> bool:
+    """解析字典形态的 NER 复核指令，返回是否 confirm_all。"""
+    for entry in actions.get("ignore") or []:
+        if isinstance(entry, dict):
+            val = str(entry.get("value", "")).strip()
+            t = str(entry.get("type", "")).strip().upper() or None
+            if val:
+                ignore_pairs.add((t, val))
+        elif isinstance(entry, str) and entry.strip():
+            ignore_pairs.add((None, entry.strip()))
+
+    for entry in actions.get("whitelist") or []:
+        val = str(entry.get("value", "") if isinstance(entry, dict) else entry).strip()
+        if val:
+            whitelist_vals.append(val)
+
+    for entry in actions.get("mask") or []:
+        parsed = _parse_mask_entry(entry)
+        if parsed is not None:
+            mask_entities.append(parsed)
+
+    return bool(actions.get("confirm_all"))
+
+
+def _parse_actions_list(
+    actions: Sequence[Any],
+    ignore_pairs: set[Tuple[Optional[str], str]],
+    whitelist_vals: List[str],
+    mask_entities: List[Tuple[str, str]],
+) -> None:
+    """解析列表形态的 NER 复核指令。"""
+    for entry in actions:
+        if not isinstance(entry, dict):
+            continue
+        act = str(entry.get("action", "")).strip().lower()
+        val = str(entry.get("value", "")).strip()
+        t = str(entry.get("type", "")).strip().upper()
+        if not val:
+            continue
+        if act == "ignore":
+            ignore_pairs.add((t or None, val))
+        elif act == "whitelist":
+            whitelist_vals.append(val)
+        elif act == "mask":
+            mask_entities.append((t or "ORG", val))
+
+
+def _parse_ner_review_inputs(
+    actions: Any,
+    mask_values: Any,
+    whitelist_values: Any,
+    ignore_values: Any,
+    confirm_all: bool,
+) -> Tuple[set[Tuple[Optional[str], str]], List[str], List[Tuple[str, str]], bool]:
+    """归一各类兼容参数，返回 (ignore_pairs, whitelist_vals, mask_entities, confirm_all)。"""
+    ignore_pairs: set[Tuple[Optional[str], str]] = set()
+    whitelist_vals: List[str] = []
+    mask_entities: List[Tuple[str, str]] = []
+    effective_confirm_all = bool(confirm_all)
+
+    if isinstance(actions, dict):
+        if _parse_actions_dict(actions, ignore_pairs, whitelist_vals, mask_entities):
+            effective_confirm_all = True
+    elif isinstance(actions, list):
+        _parse_actions_list(actions, ignore_pairs, whitelist_vals, mask_entities)
+
+    for entry in ignore_values if isinstance(ignore_values, list) else ():
+        val = str(entry).strip()
+        if val:
+            ignore_pairs.add((None, val))
+
+    for entry in whitelist_values if isinstance(whitelist_values, list) else ():
+        val = str(entry).strip()
+        if val:
+            whitelist_vals.append(val)
+
+    for entry in mask_values if isinstance(mask_values, list) else ():
+        parsed = _parse_mask_entry(entry)
+        if parsed is not None:
+            mask_entities.append(parsed)
+
+    return ignore_pairs, whitelist_vals, mask_entities, effective_confirm_all
+
+
+def _filter_remaining_ner_alerts(
+    alerts: Any,
+    handled_vals: set[str],
+    handled_pairs: set[Tuple[str, str]],
+    confirm_all: bool,
+) -> List[Dict[str, str]]:
+    """过滤掉本轮已处理或全量确认的 NER 告警项。"""
+    if confirm_all:
+        return []
+    remaining: List[Dict[str, str]] = []
+    for alert in alerts or []:
+        if not isinstance(alert, dict):
+            continue
+        a_val = str(alert.get("value", "")).strip()
+        a_type = str(alert.get("type", "")).strip().upper()
+        if a_val in handled_vals or (a_type, a_val) in handled_pairs:
+            continue
+        remaining.append(alert)
+    return remaining
+
+
 def apply_ner_review(
     item: Dict[str, Any],
     *,
@@ -195,79 +318,9 @@ def apply_ner_review(
     if not masked_path.is_file():
         raise FileNotFoundError(f"脱敏副本不存在: {item.get('maskedName', '')}")
 
-    ignore_pairs: set[Tuple[Optional[str], str]] = set()
-    whitelist_vals: List[str] = []
-    mask_entities: List[Tuple[str, str]] = []
-    effective_confirm_all = bool(confirm_all)
-
-    if isinstance(actions, dict):
-        if actions.get("confirm_all"):
-            effective_confirm_all = True
-        for entry in actions.get("ignore") or []:
-            if isinstance(entry, dict):
-                val = str(entry.get("value", "")).strip()
-                t = str(entry.get("type", "")).strip().upper() or None
-                if val:
-                    ignore_pairs.add((t, val))
-            elif isinstance(entry, str) and entry.strip():
-                ignore_pairs.add((None, entry.strip()))
-
-        for entry in actions.get("whitelist") or []:
-            val = str(entry.get("value", "") if isinstance(entry, dict) else entry).strip()
-            if val:
-                whitelist_vals.append(val)
-
-        for entry in actions.get("mask") or []:
-            if isinstance(entry, dict):
-                val = str(entry.get("value", "")).strip()
-                t = str(entry.get("type", "ORG")).strip().upper() or "ORG"
-            elif isinstance(entry, str):
-                val = entry.strip()
-                t = "ORG"
-            else:
-                continue
-            if val:
-                mask_entities.append((t, val))
-    elif isinstance(actions, list):
-        for entry in actions:
-            if not isinstance(entry, dict):
-                continue
-            act = str(entry.get("action", "")).strip().lower()
-            val = str(entry.get("value", "")).strip()
-            t = str(entry.get("type", "")).strip().upper()
-            if not val:
-                continue
-            if act == "ignore":
-                ignore_pairs.add((t or None, val))
-            elif act == "whitelist":
-                whitelist_vals.append(val)
-            elif act == "mask":
-                mask_entities.append((t or "ORG", val))
-
-    if isinstance(ignore_values, list):
-        for entry in ignore_values:
-            val = str(entry).strip()
-            if val:
-                ignore_pairs.add((None, val))
-
-    if isinstance(whitelist_values, list):
-        for entry in whitelist_values:
-            val = str(entry).strip()
-            if val:
-                whitelist_vals.append(val)
-
-    if isinstance(mask_values, list):
-        for entry in mask_values:
-            if isinstance(entry, dict):
-                val = str(entry.get("value", "")).strip()
-                t = str(entry.get("type", "ORG")).strip().upper() or "ORG"
-            elif isinstance(entry, str):
-                val = entry.strip()
-                t = "ORG"
-            else:
-                continue
-            if val:
-                mask_entities.append((t, val))
+    ignore_pairs, whitelist_vals, mask_entities, effective_confirm_all = _parse_ner_review_inputs(
+        actions, mask_values, whitelist_values, ignore_values, confirm_all
+    )
 
     updated = dict(item)
     handled_pairs: set[Tuple[str, str]] = set()
@@ -314,19 +367,9 @@ def apply_ner_review(
             handled_pairs.add((t, val))
             handled_vals.add(val)
 
-    if effective_confirm_all:
-        remaining: List[Dict[str, str]] = []
-    else:
-        remaining = []
-        for alert in updated.get("nerAlerts") or []:
-            if not isinstance(alert, dict):
-                continue
-            a_val = str(alert.get("value", "")).strip()
-            a_type = str(alert.get("type", "")).strip().upper()
-            if a_val in handled_vals or (a_type, a_val) in handled_pairs:
-                continue
-            remaining.append(alert)
-
+    remaining = _filter_remaining_ner_alerts(
+        updated.get("nerAlerts"), handled_vals, handled_pairs, effective_confirm_all
+    )
     updated["nerAlerts"] = remaining
     updated["pendingReview"] = len(remaining) > 0
     return updated

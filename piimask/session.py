@@ -202,6 +202,91 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _cleanup_expired_masked_files(data_dir: Optional[str | Path], masked_ttl_days: int) -> int:
+    """清理 masked/ 目录下超过 TTL 的过期脱敏副本，返回删除数量。"""
+    if masked_ttl_days <= 0:
+        return 0
+    removed = 0
+    try:
+        masked_dir = get_masked_dir(data_dir)
+        cutoff_ts = time.time() - masked_ttl_days * 86400
+        for child in masked_dir.iterdir():
+            if not child.is_file():
+                continue
+            try:
+                if child.stat().st_mtime < cutoff_ts:
+                    child.unlink()
+                    removed += 1
+            except OSError:
+                pass
+    except Exception:
+        pass
+    return removed
+
+
+def _prune_shared_state(data_dir: Optional[str | Path]) -> None:
+    """同步清理 state.json 中失效的文件挂载记录并截断过长的 restored_steps。"""
+    try:
+        state_path = get_shared_state_path(data_dir)
+        if not state_path.is_file():
+            return
+        with file_lock(state_path):
+            cur_state = load_shared_state(data_dir)
+            changed = False
+
+            attached = cur_state.get("attached_files")
+            if isinstance(attached, list) and attached:
+                kept = [
+                    it for it in attached
+                    if not isinstance(it, dict)
+                    or not it.get("maskedPath")
+                    or os.path.isfile(str(it["maskedPath"]))
+                ]
+                if len(kept) != len(attached):
+                    cur_state["attached_files"] = kept
+                    changed = True
+
+            file_meta = cur_state.get("file_meta")
+            if isinstance(file_meta, dict) and file_meta:
+                kept_meta = {
+                    k: v for k, v in file_meta.items()
+                    if isinstance(v, dict)
+                    and (not v.get("maskedPath") or os.path.isfile(str(v["maskedPath"])))
+                }
+                if len(kept_meta) != len(file_meta):
+                    cur_state["file_meta"] = kept_meta
+                    changed = True
+
+            restored_steps = cur_state.get("restored_steps")
+            if isinstance(restored_steps, dict) and len(restored_steps) > 200:
+                cur_state["restored_steps"] = dict(list(restored_steps.items())[-200:])
+                changed = True
+
+            if changed:
+                save_shared_state(cur_state, data_dir=data_dir)
+    except Exception:
+        pass
+
+
+def _prune_vault_stale_entries(data_dir: Optional[str | Path], vault_ttl_days: int) -> Tuple[int, int]:
+    """淘汰 vault.json 中长期未使用的陈旧映射与文件条目。"""
+    if vault_ttl_days <= 0:
+        return 0, 0
+    try:
+        vault_path = get_shared_vault_path(data_dir)
+        if not vault_path.is_file():
+            return 0, 0
+        from .vault import Vault
+
+        with Vault.locked(vault_path, save=False) as vault:
+            rm_entries, rm_files = vault.prune_stale(max_age_days=vault_ttl_days)
+            if rm_entries or rm_files:
+                vault.save(str(vault_path))
+            return rm_entries, rm_files
+    except Exception:
+        return 0, 0
+
+
 def cleanup_stale_data(
     data_dir: Optional[str | Path] = None,
     *,
@@ -226,80 +311,12 @@ def cleanup_stale_data(
         else max(0, int(vault_ttl_days))
     )
 
-    stats = {"masked_removed": 0, "vault_entries_removed": 0, "vault_files_removed": 0}
+    masked_removed = _cleanup_expired_masked_files(data_dir, m_days)
+    _prune_shared_state(data_dir)
+    rm_entries, rm_files = _prune_vault_stale_entries(data_dir, v_days)
 
-    # 1. 清理过期的 masked/ 脱敏副本
-    if m_days > 0:
-        try:
-            masked_dir = get_masked_dir(data_dir)
-            cutoff_ts = time.time() - m_days * 86400
-            for child in masked_dir.iterdir():
-                if not child.is_file():
-                    continue
-                try:
-                    if child.stat().st_mtime < cutoff_ts:
-                        child.unlink()
-                        stats["masked_removed"] += 1
-                except OSError:
-                    pass
-        except Exception:
-            pass
-
-    # 2. 同步清理 state.json 中已失效的 attached_files / file_meta，并截断过长的 restored_steps
-    try:
-        state_path = get_shared_state_path(data_dir)
-        if state_path.is_file():
-            with file_lock(state_path):
-                cur_state = load_shared_state(data_dir)
-                changed = False
-
-                attached = cur_state.get("attached_files")
-                if isinstance(attached, list) and attached:
-                    kept = [
-                        it for it in attached
-                        if not isinstance(it, dict)
-                        or not it.get("maskedPath")
-                        or os.path.isfile(str(it["maskedPath"]))
-                    ]
-                    if len(kept) != len(attached):
-                        cur_state["attached_files"] = kept
-                        changed = True
-
-                file_meta = cur_state.get("file_meta")
-                if isinstance(file_meta, dict) and file_meta:
-                    kept_meta = {
-                        k: v for k, v in file_meta.items()
-                        if isinstance(v, dict)
-                        and (not v.get("maskedPath") or os.path.isfile(str(v["maskedPath"])))
-                    }
-                    if len(kept_meta) != len(file_meta):
-                        cur_state["file_meta"] = kept_meta
-                        changed = True
-
-                restored_steps = cur_state.get("restored_steps")
-                if isinstance(restored_steps, dict) and len(restored_steps) > 200:
-                    cur_state["restored_steps"] = dict(list(restored_steps.items())[-200:])
-                    changed = True
-
-                if changed:
-                    save_shared_state(cur_state, data_dir=data_dir)
-    except Exception:
-        pass
-
-    # 3. 淘汰 vault.json 中长期未使用的陈旧条目
-    if v_days > 0:
-        try:
-            vault_path = get_shared_vault_path(data_dir)
-            if vault_path.is_file():
-                from .vault import Vault
-
-                with Vault.locked(vault_path, save=False) as vault:
-                    rm_entries, rm_files = vault.prune_stale(max_age_days=v_days)
-                    if rm_entries or rm_files:
-                        vault.save(str(vault_path))
-                        stats["vault_entries_removed"] = rm_entries
-                        stats["vault_files_removed"] = rm_files
-        except Exception:
-            pass
-
-    return stats
+    return {
+        "masked_removed": masked_removed,
+        "vault_entries_removed": rm_entries,
+        "vault_files_removed": rm_files,
+    }

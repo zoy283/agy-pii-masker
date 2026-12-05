@@ -280,6 +280,120 @@ def _handle_xml_text_nodes(nodes: Sequence[Any], masker: Masker, action: str, re
     return True
 
 
+def _take_unseen_nodes(container, tag: str, seen: set[int]) -> List[Any]:
+    """收集容器内尚未处理过的非空文本节点，并记录其对象 id。"""
+    nodes = [nd for nd in container.iter(tag) if nd.text and id(nd) not in seen]
+    for nd in nodes:
+        seen.add(id(nd))
+    return nodes
+
+
+def _iter_element_extra_groups(element, qn) -> Iterable[Tuple[bool, List[Any]]]:
+    """统一遍历修订痕迹与文本框节点组，产出 (is_single, nodes)。"""
+    w_p = qn("w:p")
+    w_t = qn("w:t")
+    w_del = qn("w:del")
+    w_del_text = qn("w:delText")
+    w_ins = qn("w:ins")
+    w_txbx = qn("w:txbxContent")
+    seen: set[int] = set()
+
+    for del_el in element.iter(w_del):
+        nodes = _take_unseen_nodes(del_el, w_del_text, seen)
+        if nodes:
+            yield False, nodes
+    for node in _take_unseen_nodes(element, w_del_text, seen):
+        yield True, [node]
+
+    for box in element.iter(w_txbx):
+        for p_el in box.iter(w_p):
+            nodes = _take_unseen_nodes(p_el, w_t, seen)
+            if nodes:
+                yield False, nodes
+        for node in _take_unseen_nodes(box, w_t, seen):
+            yield True, [node]
+
+    for ins in element.iter(w_ins):
+        nodes = _take_unseen_nodes(ins, w_t, seen)
+        if nodes:
+            yield False, nodes
+
+
+def _handle_revision_authors(element, qn, masker: Masker, action: str, res: FileResult) -> None:
+    """处理修订与批注节点上的 w:author 属性。"""
+    author_attr = qn("w:author")
+    for rev_tag in (qn("w:del"), qn("w:ins"), qn("w:comment")):
+        for rev_node in element.iter(rev_tag):
+            author_val = rev_node.get(author_attr)
+            if not author_val or not author_val.strip():
+                continue
+            if action == "scan":
+                _scan_text(author_val, masker, res)
+            elif action == "mask":
+                if author_val.strip().lower() not in _GENERIC_AUTHORS and not is_token(author_val.strip()):
+                    masked_a = masker.mask_cell(author_val, "NAME", res.stats).text
+                    if masked_a != author_val:
+                        rev_node.set(author_attr, masked_a)
+            else:
+                restored_a = masker.restore_text(author_val)
+                if restored_a != author_val:
+                    rev_node.set(author_attr, restored_a)
+
+
+def _iter_footnote_parts(doc) -> Iterable[Tuple[Any, Any, Any]]:
+    """枚举并解析 footnotes.xml / endnotes.xml 部件，产出 (part, root, etree)。"""
+    try:
+        from lxml import etree
+    except Exception:
+        return
+    for part in doc.part.package.iter_parts():
+        name = str(part.partname)
+        if not (name.endswith("footnotes.xml") or name.endswith("endnotes.xml")):
+            continue
+        try:
+            root = etree.fromstring(part.blob)
+        except Exception:
+            continue
+        yield part, root, etree
+
+
+def _iter_footnote_node_groups(
+    root, qn, include_del_text: bool = False
+) -> Iterable[Tuple[bool, List[Any]]]:
+    """遍历脚注/尾注 XML 中的文本节点组，产出 (is_single, nodes)。"""
+    w_p = qn("w:p")
+    w_t = qn("w:t")
+    seen_fn_ids: set[int] = set()
+    for p_el in root.iter(w_p):
+        nodes = _take_unseen_nodes(p_el, w_t, seen_fn_ids)
+        if nodes:
+            yield False, nodes
+    for node in _take_unseen_nodes(root, w_t, seen_fn_ids):
+        yield True, [node]
+    if include_del_text:
+        for node in _take_unseen_nodes(root, qn("w:delText"), seen_fn_ids):
+            yield True, [node]
+
+
+def _handle_docx_footnotes(doc, qn, masker: Masker, action: str, res: FileResult) -> None:
+    """扫描、脱敏或还原脚注与尾注部件中的文本。"""
+    for part, root, etree in _iter_footnote_parts(doc):
+        changed = False
+        for is_single, nodes in _iter_footnote_node_groups(root, qn):
+            if is_single:
+                node = nodes[0]
+                before = node.text
+                _mask_xml_node(node, masker, action, res)
+                if node.text != before:
+                    changed = True
+            elif _handle_xml_text_nodes(nodes, masker, action, res):
+                changed = True
+        if changed and action != "scan":
+            part._blob = etree.tostring(
+                root, xml_declaration=True, encoding="UTF-8", standalone=True
+            )
+
+
 def _handle_docx_extra(doc, masker: Masker, action: str, res: FileResult) -> None:
     """处理 python-docx 默认读不到的文本：修订痕迹、文本框、批注、脚注/尾注。"""
     try:
@@ -287,63 +401,16 @@ def _handle_docx_extra(doc, masker: Masker, action: str, res: FileResult) -> Non
     except Exception:
         return
 
-    w_p = qn("w:p")
-    w_t = qn("w:t")
-    w_del = qn("w:del")
-    w_del_text = qn("w:delText")
-    w_ins = qn("w:ins")
-    w_txbx = qn("w:txbxContent")
-
     for part in doc.part.package.iter_parts():
         element = getattr(part, "element", None)
         if element is None:
             continue
-        seen_node_ids: set[int] = set()
-
-        for del_el in element.iter(w_del):
-            nodes = [nd for nd in del_el.iter(w_del_text) if nd.text and id(nd) not in seen_node_ids]
-            for nd in nodes:
-                seen_node_ids.add(id(nd))
-            _handle_xml_text_nodes(nodes, masker, action, res)
-        for node in element.iter(w_del_text):
-            if node.text and id(node) not in seen_node_ids:
-                seen_node_ids.add(id(node))
-                _mask_xml_node(node, masker, action, res)
-
-        for box in element.iter(w_txbx):
-            for p_el in box.iter(w_p):
-                nodes = [nd for nd in p_el.iter(w_t) if nd.text and id(nd) not in seen_node_ids]
-                for nd in nodes:
-                    seen_node_ids.add(id(nd))
+        for is_single, nodes in _iter_element_extra_groups(element, qn):
+            if is_single:
+                _mask_xml_node(nodes[0], masker, action, res)
+            else:
                 _handle_xml_text_nodes(nodes, masker, action, res)
-            for node in box.iter(w_t):
-                if node.text and id(node) not in seen_node_ids:
-                    seen_node_ids.add(id(node))
-                    _mask_xml_node(node, masker, action, res)
-
-        for ins in element.iter(w_ins):
-            nodes = [nd for nd in ins.iter(w_t) if nd.text and id(nd) not in seen_node_ids]
-            for nd in nodes:
-                seen_node_ids.add(id(nd))
-            _handle_xml_text_nodes(nodes, masker, action, res)
-
-        author_attr = qn("w:author")
-        for rev_tag in (w_del, w_ins, qn("w:comment")):
-            for rev_node in element.iter(rev_tag):
-                author_val = rev_node.get(author_attr)
-                if not author_val or not author_val.strip():
-                    continue
-                if action == "scan":
-                    _scan_text(author_val, masker, res)
-                elif action == "mask":
-                    if author_val.strip().lower() not in _GENERIC_AUTHORS and not is_token(author_val.strip()):
-                        masked_a = masker.mask_cell(author_val, "NAME", res.stats).text
-                        if masked_a != author_val:
-                            rev_node.set(author_attr, masked_a)
-                else:
-                    restored_a = masker.restore_text(author_val)
-                    if restored_a != author_val:
-                        rev_node.set(author_attr, restored_a)
+        _handle_revision_authors(element, qn, masker, action, res)
 
     try:
         for comment in doc.comments:
@@ -352,38 +419,7 @@ def _handle_docx_extra(doc, masker: Masker, action: str, res: FileResult) -> Non
     except Exception:
         pass
 
-    try:
-        from lxml import etree
-    except Exception:
-        etree = None
-    if etree is not None:
-        for part in doc.part.package.iter_parts():
-            name = str(part.partname)
-            if not (name.endswith("footnotes.xml") or name.endswith("endnotes.xml")):
-                continue
-            try:
-                root = etree.fromstring(part.blob)
-            except Exception:
-                continue
-            changed = False
-            seen_fn_ids: set[int] = set()
-            for p_el in root.iter(w_p):
-                nodes = [nd for nd in p_el.iter(w_t) if nd.text and id(nd) not in seen_fn_ids]
-                for nd in nodes:
-                    seen_fn_ids.add(id(nd))
-                if _handle_xml_text_nodes(nodes, masker, action, res):
-                    changed = True
-            for node in root.iter(w_t):
-                if node.text and id(node) not in seen_fn_ids:
-                    seen_fn_ids.add(id(node))
-                    before = node.text
-                    _mask_xml_node(node, masker, action, res)
-                    if node.text != before:
-                        changed = True
-            if changed and action != "scan":
-                part._blob = etree.tostring(
-                    root, xml_declaration=True, encoding="UTF-8", standalone=True
-                )
+    _handle_docx_footnotes(doc, qn, masker, action, res)
 
 
 def _docx_props(doc) -> List[Tuple[str, str]]:
@@ -494,48 +530,11 @@ def extract_docx_text(path: str) -> str:
     try:
         from docx.oxml.ns import qn
 
-        w_p = qn("w:p")
-        w_t = qn("w:t")
-        w_del = qn("w:del")
-        w_del_text = qn("w:delText")
-        w_ins = qn("w:ins")
-        w_txbx = qn("w:txbxContent")
-
         for part in doc.part.package.iter_parts():
             element = getattr(part, "element", None)
             if element is None:
                 continue
-            seen_ids: set[int] = set()
-
-            for del_el in element.iter(w_del):
-                nodes = [nd for nd in del_el.iter(w_del_text) if nd.text and id(nd) not in seen_ids]
-                for nd in nodes:
-                    seen_ids.add(id(nd))
-                joined = "".join(nd.text or "" for nd in nodes)
-                if joined:
-                    chunks.append(joined)
-            for node in element.iter(w_del_text):
-                if node.text and id(node) not in seen_ids:
-                    seen_ids.add(id(node))
-                    chunks.append(node.text)
-
-            for box in element.iter(w_txbx):
-                for p_el in box.iter(w_p):
-                    nodes = [nd for nd in p_el.iter(w_t) if nd.text and id(nd) not in seen_ids]
-                    for nd in nodes:
-                        seen_ids.add(id(nd))
-                    joined = "".join(nd.text or "" for nd in nodes)
-                    if joined:
-                        chunks.append(joined)
-                for node in box.iter(w_t):
-                    if node.text and id(node) not in seen_ids:
-                        seen_ids.add(id(node))
-                        chunks.append(node.text)
-
-            for ins in element.iter(w_ins):
-                nodes = [nd for nd in ins.iter(w_t) if nd.text and id(nd) not in seen_ids]
-                for nd in nodes:
-                    seen_ids.add(id(nd))
+            for _is_single, nodes in _iter_element_extra_groups(element, qn):
                 joined = "".join(nd.text or "" for nd in nodes)
                 if joined:
                     chunks.append(joined)
@@ -549,35 +548,11 @@ def extract_docx_text(path: str) -> str:
         except Exception:
             pass
 
-        try:
-            from lxml import etree
-        except Exception:
-            etree = None
-        if etree is not None:
-            for part in doc.part.package.iter_parts():
-                name = str(part.partname)
-                if not (name.endswith("footnotes.xml") or name.endswith("endnotes.xml")):
-                    continue
-                try:
-                    root = etree.fromstring(part.blob)
-                except Exception:
-                    continue
-                seen_fn_ids: set[int] = set()
-                for p_el in root.iter(w_p):
-                    nodes = [nd for nd in p_el.iter(w_t) if nd.text and id(nd) not in seen_fn_ids]
-                    for nd in nodes:
-                        seen_fn_ids.add(id(nd))
-                    joined = "".join(nd.text or "" for nd in nodes)
-                    if joined:
-                        chunks.append(joined)
-                for node in root.iter(w_t):
-                    if node.text and id(node) not in seen_fn_ids:
-                        seen_fn_ids.add(id(node))
-                        chunks.append(node.text)
-                for node in root.iter(w_del_text):
-                    if node.text and id(node) not in seen_fn_ids:
-                        seen_fn_ids.add(id(node))
-                        chunks.append(node.text)
+        for _part, root, _etree in _iter_footnote_parts(doc):
+            for _is_single, nodes in _iter_footnote_node_groups(root, qn, include_del_text=True):
+                joined = "".join(nd.text or "" for nd in nodes)
+                if joined:
+                    chunks.append(joined)
     except Exception:
         pass
     return "\n".join(chunks)
