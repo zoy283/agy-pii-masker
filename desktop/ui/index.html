@@ -480,6 +480,12 @@
       color: var(--text-secondary);
     }
 
+    .section-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+
     .btn-ghost {
       border: none;
       background: transparent;
@@ -493,6 +499,13 @@
       align-items: center;
       gap: 3px;
       transition: color 0.15s ease, background 0.15s ease;
+    }
+
+    .btn-ghost.icon-only {
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      justify-content: center;
     }
 
     .btn-ghost:hover {
@@ -1149,7 +1162,14 @@
           <span>已脱敏</span>
           <span id="maskedCount" class="section-count">0</span>
         </div>
-        <button id="btnClearMasked" class="btn-ghost hidden" type="button">清空</button>
+        <div class="section-actions">
+          <button id="btnOpenMaskedDir" class="btn-ghost icon-only" type="button" title="打开脱敏目录" aria-label="打开脱敏目录">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+            </svg>
+          </button>
+          <button id="btnClearMasked" class="btn-ghost hidden" type="button">清空</button>
+        </div>
       </div>
       <div id="maskedList" class="file-list"></div>
     </section>
@@ -1160,7 +1180,14 @@
           <span>已还原</span>
           <span id="restoredCount" class="section-count">0</span>
         </div>
-        <button id="btnClearRestored" class="btn-ghost hidden" type="button">清空</button>
+        <div class="section-actions">
+          <button id="btnOpenRestoredDir" class="btn-ghost icon-only" type="button" title="打开还原目录" aria-label="打开还原目录">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+            </svg>
+          </button>
+          <button id="btnClearRestored" class="btn-ghost hidden" type="button">清空</button>
+        </div>
       </div>
       <div id="restoredList" class="file-list"></div>
     </section>
@@ -1271,6 +1298,8 @@
         whitelist: [],
         blacklist: [],
         vaultStats: { entries: 0, files: 0 },
+        maskedDir: '',
+        restoredDir: '',
         plainText: '',
         readerExpanded: false,
       };
@@ -1301,10 +1330,12 @@
       const toast = document.getElementById('toast');
       const maskedCount = document.getElementById('maskedCount');
       const maskedList = document.getElementById('maskedList');
+      const btnOpenMaskedDir = document.getElementById('btnOpenMaskedDir');
       const btnClearMasked = document.getElementById('btnClearMasked');
 
       const restoredCount = document.getElementById('restoredCount');
       const restoredList = document.getElementById('restoredList');
+      const btnOpenRestoredDir = document.getElementById('btnOpenRestoredDir');
       const btnClearRestored = document.getElementById('btnClearRestored');
 
       const readerBar = document.getElementById('readerBar');
@@ -2276,6 +2307,29 @@
         }
       });
 
+      async function openManagedDir(btn, dirPath) {
+        if (!dirPath) {
+          showToast('目录尚未就绪', 'warning');
+          return;
+        }
+        btn.disabled = true;
+        try {
+          await adapter.revealFile(dirPath);
+        } catch (err) {
+          showToast('打开目录失败：' + formatError(err), 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      btnOpenMaskedDir.addEventListener('click', () => {
+        openManagedDir(btnOpenMaskedDir, state.maskedDir);
+      });
+
+      btnOpenRestoredDir.addEventListener('click', () => {
+        openManagedDir(btnOpenRestoredDir, state.restoredDir);
+      });
+
       btnClearMasked.addEventListener('click', async () => {
         try {
           const res = await adapter.clearMaskedList();
@@ -2346,6 +2400,8 @@
             state.whitelist = st.whitelist || [];
             state.blacklist = st.blacklist || [];
             state.vaultStats = st.vaultStats || { entries: 0, files: 0 };
+            state.maskedDir = st.maskedDir || '';
+            state.restoredDir = st.restoredDir || '';
             applyOptionsUI();
             renderVaultStats();
             renderLists();

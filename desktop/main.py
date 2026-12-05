@@ -49,10 +49,18 @@ def open_local_file(path: str | Path) -> None:
 
 
 def reveal_local_file(path: str | Path) -> None:
-    """在系统文件管理器中高亮定位文件（失败时退化为打开所在目录）。"""
+    """在系统文件管理器中高亮定位文件（或直接打开受管目录）。"""
     p = Path(path).resolve()
     if not p.exists():
         raise FileNotFoundError(f"路径不存在: {p}")
+    if p.is_dir():
+        if sys.platform == "win32":
+            os.startfile(str(p))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(p)])
+        else:
+            subprocess.Popen(["xdg-open", str(p)])
+        return
     if sys.platform == "win32":
         norm = os.path.normpath(str(p))
         subprocess.Popen(["explorer.exe", f"/select,{norm}"])
@@ -265,6 +273,16 @@ class DesktopBridge:
         return {"ok": True}
 
     def reveal_file(self, path: str) -> Dict[str, Any]:
+        raw = str(path or "").strip()
+        if raw:
+            candidate = Path(raw).resolve()
+            if candidate in (
+                self._service.masked_dir.resolve(),
+                self._service.restored_dir.resolve(),
+            ):
+                candidate.mkdir(parents=True, exist_ok=True)
+                reveal_local_file(candidate)
+                return {"ok": True}
         p = self._assert_managed_file(path)
         reveal_local_file(p)
         return {"ok": True}

@@ -460,6 +460,33 @@ class TestDesktopV21(unittest.TestCase):
             ):
                 self.assertEqual(_compute_window_position(420, 760), expected)
 
+    # ------------------------------------------------------------------
+    # 10. 受管脱敏/还原目录常驻打开（沿用 reveal_file 接口并校验边界）
+    # ------------------------------------------------------------------
+    def test_10_reveal_managed_directories(self) -> None:
+        svc = PrivacyService(data_dir=self.base / "data_dirs")
+        bridge = DesktopBridge(svc)
+
+        if svc.masked_dir.exists():
+            svc.masked_dir.rmdir()
+        if svc.restored_dir.exists():
+            svc.restored_dir.rmdir()
+
+        with patch("desktop.main.reveal_local_file") as mock_reveal:
+            self.assertEqual(bridge.reveal_file(str(svc.masked_dir)), {"ok": True})
+            self.assertEqual(bridge.reveal_file(str(svc.restored_dir)), {"ok": True})
+            self.assertTrue(svc.masked_dir.is_dir())
+            self.assertTrue(svc.restored_dir.is_dir())
+            mock_reveal.assert_any_call(svc.masked_dir.resolve())
+            mock_reveal.assert_any_call(svc.restored_dir.resolve())
+
+        outside_file = self.base / "outside.txt"
+        outside_file.write_text("x", encoding="utf-8")
+        with self.assertRaises(FileNotFoundError):
+            bridge.reveal_file(str(self.base))
+        with self.assertRaises(ValueError):
+            bridge.reveal_file(str(outside_file))
+
 
 if __name__ == "__main__":
     unittest.main()
