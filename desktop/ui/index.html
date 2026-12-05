@@ -11,55 +11,116 @@
   <style>
     :root {
       color-scheme: light dark;
-      --bg-primary: #ffffff;
-      --bg-secondary: #f6f7f9;
-      --bg-tertiary: #eef0f4;
-      --bg-info: rgba(37, 99, 235, 0.1);
-      --bg-success: rgba(16, 185, 129, 0.12);
-      --bg-warning: rgba(245, 158, 11, 0.14);
-      --bg-danger: rgba(239, 68, 68, 0.12);
+      --bg-canvas: #f3f5f8;
+      --bg-surface: #ffffff;
+      --bg-subtle: #f7f8fa;
+      --bg-hover: #eef1f6;
 
-      --text-primary: #18181b;
-      --text-secondary: #52525b;
-      --text-tertiary: #71717a;
-      --text-info: #2563eb;
-      --text-success: #059669;
+      --bg-info: rgba(37, 99, 235, 0.09);
+      --bg-info-strong: rgba(37, 99, 235, 0.16);
+      --bg-success: rgba(16, 185, 129, 0.10);
+      --bg-success-strong: rgba(16, 185, 129, 0.18);
+      --bg-warning: rgba(245, 158, 11, 0.11);
+      --bg-danger: rgba(239, 68, 68, 0.10);
+
+      --text-primary: #111827;
+      --text-secondary: #4b5563;
+      --text-tertiary: #6b7280;
+      --text-info: #1d4ed8;
+      --text-success: #047857;
       --text-warning: #b45309;
       --text-danger: #dc2626;
 
-      --border-primary: #e4e4e7;
-      --border-secondary: #d4d4d8;
-      --border-info: #3b82f6;
-      --border-success: #10b981;
-      --border-warning: #f59e0b;
-      --border-danger: #ef4444;
+      --border-primary: #e4e7ec;
+      --border-secondary: #cfd5df;
+      --border-info: #60a5fa;
+      --border-success: #34d399;
+      --border-warning: rgba(217, 119, 6, 0.45);
+      --border-danger: #f87171;
+
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-float: 0 10px 26px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+      --backdrop-bg: rgba(15, 23, 42, 0.24);
+      --scroll-thumb: rgba(100, 116, 139, 0.28);
+      --scroll-thumb-hover: rgba(100, 116, 139, 0.48);
 
       --ui-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
       --ui-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       --radius: 10px;
+      --radius-sm: 7px;
     }
 
     @media (prefers-color-scheme: dark) {
-      :root {
-        --bg-primary: #141416;
-        --bg-secondary: #1c1d21;
-        --bg-tertiary: #25272d;
-        --bg-info: rgba(59, 130, 246, 0.16);
-        --bg-success: rgba(16, 185, 129, 0.16);
-        --bg-warning: rgba(245, 158, 11, 0.16);
-        --bg-danger: rgba(239, 68, 68, 0.18);
+      :root:not([data-theme="light"]) {
+        --bg-canvas: #111318;
+        --bg-surface: #181b22;
+        --bg-subtle: #1f232c;
+        --bg-hover: #262b36;
 
-        --text-primary: #f4f4f5;
+        --bg-info: rgba(59, 130, 246, 0.15);
+        --bg-info-strong: rgba(59, 130, 246, 0.24);
+        --bg-success: rgba(16, 185, 129, 0.14);
+        --bg-success-strong: rgba(16, 185, 129, 0.24);
+        --bg-warning: rgba(245, 158, 11, 0.14);
+        --bg-danger: rgba(239, 68, 68, 0.16);
+
+        --text-primary: #f3f4f6;
         --text-secondary: #a1a1aa;
-        --text-tertiary: #71717a;
+        --text-tertiary: #848b98;
         --text-info: #60a5fa;
         --text-success: #34d399;
         --text-warning: #fbbf24;
         --text-danger: #f87171;
 
-        --border-primary: #2a2c32;
-        --border-secondary: #383b44;
+        --border-primary: #272b36;
+        --border-secondary: #353b4a;
+        --border-info: #3b82f6;
+        --border-success: #10b981;
+        --border-warning: rgba(245, 158, 11, 0.4);
+        --border-danger: #ef4444;
+
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+        --shadow-float: 0 12px 30px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+        --backdrop-bg: rgba(0, 0, 0, 0.48);
+        --scroll-thumb: rgba(148, 163, 184, 0.25);
+        --scroll-thumb-hover: rgba(148, 163, 184, 0.44);
       }
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg-canvas: #111318;
+      --bg-surface: #181b22;
+      --bg-subtle: #1f232c;
+      --bg-hover: #262b36;
+
+      --bg-info: rgba(59, 130, 246, 0.15);
+      --bg-info-strong: rgba(59, 130, 246, 0.24);
+      --bg-success: rgba(16, 185, 129, 0.14);
+      --bg-success-strong: rgba(16, 185, 129, 0.24);
+      --bg-warning: rgba(245, 158, 11, 0.14);
+      --bg-danger: rgba(239, 68, 68, 0.16);
+
+      --text-primary: #f3f4f6;
+      --text-secondary: #a1a1aa;
+      --text-tertiary: #848b98;
+      --text-info: #60a5fa;
+      --text-success: #34d399;
+      --text-warning: #fbbf24;
+      --text-danger: #f87171;
+
+      --border-primary: #272b36;
+      --border-secondary: #353b4a;
+      --border-info: #3b82f6;
+      --border-success: #10b981;
+      --border-warning: rgba(245, 158, 11, 0.4);
+      --border-danger: #ef4444;
+
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+      --shadow-float: 0 12px 30px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+      --backdrop-bg: rgba(0, 0, 0, 0.48);
+      --scroll-thumb: rgba(148, 163, 184, 0.25);
+      --scroll-thumb-hover: rgba(148, 163, 184, 0.44);
     }
 
     * {
@@ -73,28 +134,56 @@
     }
 
     body {
-      background: var(--bg-primary);
+      background: var(--bg-canvas);
       color: var(--text-primary);
       font-family: var(--ui-font-sans);
-      font-size: 12px;
+      font-size: 12.5px;
       line-height: 1.45;
       display: flex;
       flex-direction: column;
       height: 100vh;
       overflow: hidden;
       user-select: none;
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
     }
 
-    /* Top Bar */
+    /* Slim Native Scrollbars */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--scroll-thumb);
+      border-radius: 999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--scroll-thumb-hover);
+    }
+
+    /* Top Bar (Fixed single row, zero wrap) */
     .topbar {
+      height: 44px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding: 8px 10px;
+      padding: 0 10px;
       border-bottom: 1px solid var(--border-primary);
-      background: var(--bg-secondary);
+      background: var(--bg-surface);
       flex-shrink: 0;
+      z-index: 45;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex-shrink: 1;
     }
 
     .brand {
@@ -102,14 +191,14 @@
       align-items: center;
       gap: 6px;
       font-weight: 600;
-      font-size: 12.5px;
-      min-width: 0;
+      font-size: 13px;
+      color: var(--text-primary);
       white-space: nowrap;
     }
 
     .brand-icon {
-      width: 20px;
-      height: 20px;
+      width: 22px;
+      height: 22px;
       border-radius: 6px;
       background: var(--bg-info);
       color: var(--text-info);
@@ -119,32 +208,60 @@
       flex-shrink: 0;
     }
 
+    .vault-badge {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--text-tertiary);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-primary);
+      border-radius: 999px;
+      padding: 1px 6px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .vault-badge.has-items {
+      color: var(--text-info);
+      background: var(--bg-info);
+      border-color: transparent;
+    }
+
     .top-actions {
       display: flex;
       align-items: center;
       gap: 4px;
-      flex-wrap: wrap;
-      justify-content: flex-end;
+      flex-wrap: nowrap;
+      flex-shrink: 0;
     }
 
     .btn-top {
-      border: 1px solid var(--border-secondary);
-      background: var(--bg-primary);
+      height: 26px;
+      border: 1px solid var(--border-primary);
+      background: var(--bg-subtle);
       color: var(--text-secondary);
-      font-size: 10.5px;
-      padding: 3px 7px;
-      border-radius: 6px;
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 0 7px;
+      border-radius: 7px;
       cursor: pointer;
       white-space: nowrap;
       display: inline-flex;
       align-items: center;
-      gap: 3px;
+      justify-content: center;
+      gap: 4px;
       transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+    }
+
+    .btn-top.icon-only {
+      width: 26px;
+      padding: 0;
     }
 
     .btn-top:hover {
       border-color: var(--border-info);
       color: var(--text-info);
+      background: var(--bg-surface);
     }
 
     .btn-top.active {
@@ -166,160 +283,93 @@
       cursor: not-allowed;
     }
 
-    /* Main Scrollable Body */
-    .workspace {
-      flex: 1;
-      min-height: 0;
-      overflow-y: auto;
-      padding: 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--text-tertiary);
+      opacity: 0.55;
+      flex-shrink: 0;
+      transition: background 0.15s ease, opacity 0.15s ease;
     }
 
-    /* Lists Drawer */
-    .lists-panel {
-      border: 1px solid var(--border-primary);
-      border-radius: var(--radius);
-      background: var(--bg-secondary);
-      padding: 9px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
+    .btn-top.active-success .status-dot {
+      background: var(--text-success);
+      opacity: 1;
     }
 
-    .lists-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 11.5px;
-      font-weight: 600;
-    }
-
-    .lists-hint {
-      font-size: 10.5px;
-      color: var(--text-tertiary);
-    }
-
-    .list-block {
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-      padding: 7px;
-      border-radius: 8px;
-      background: var(--bg-primary);
-      border: 1px solid var(--border-primary);
-    }
-
-    .list-block-title {
-      font-size: 11px;
-      font-weight: 600;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-
-    .list-block-title.bl {
-      color: var(--text-danger);
-    }
-
-    .list-block-title.wl {
-      color: var(--text-success);
-    }
-
-    .tag-wrap {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 4px;
-    }
-
-    .word-tag {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      font-size: 10.5px;
-      padding: 2px 6px;
-      border-radius: 5px;
-      background: var(--bg-secondary);
-      border: 1px solid var(--border-primary);
-      color: var(--text-primary);
-    }
-
-    .word-tag button {
-      border: none;
-      background: transparent;
-      color: var(--text-tertiary);
-      cursor: pointer;
-      font-size: 11px;
+    .count-pill {
+      font-size: 10px;
       line-height: 1;
+      padding: 2px 4px;
+      border-radius: 999px;
+      background: var(--bg-info);
+      color: var(--text-info);
+      font-weight: 600;
     }
 
-    .word-tag button:hover {
-      color: var(--text-danger);
+    /* Pinned Dual Drop Deck */
+    .drop-deck {
+      flex-shrink: 0;
+      padding: 9px 10px 8px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      background: var(--bg-canvas);
     }
 
-    .word-form {
-      display: flex;
-      gap: 5px;
-    }
-
-    .word-input {
-      flex: 1;
-      min-width: 0;
-      border: 1px solid var(--border-secondary);
-      border-radius: 6px;
-      background: var(--bg-secondary);
-      color: var(--text-primary);
-      font-size: 11px;
-      padding: 4px 7px;
-      outline: none;
-    }
-
-    .word-input:focus {
-      border-color: var(--border-info);
-    }
-
-    /* Drop Zones */
     .dropzone {
       border: 1.5px dashed var(--border-secondary);
       border-radius: var(--radius);
-      background: var(--bg-secondary);
-      padding: 13px 10px;
+      background: var(--bg-surface);
+      padding: 10px 8px;
       text-align: center;
       cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      box-shadow: var(--shadow-sm);
       transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+    }
+
+    .dropzone * {
+      pointer-events: none;
     }
 
     .dropzone:hover {
       border-color: var(--border-info);
-      background: var(--bg-tertiary);
+      background: var(--bg-hover);
     }
 
     .dropzone.dragover {
       border-color: var(--border-info);
       background: var(--bg-info);
-      transform: scale(0.992);
+      transform: scale(0.985);
     }
 
-    .dropzone-restore:hover,
+    .dropzone-restore:hover {
+      border-color: var(--border-success);
+      background: var(--bg-hover);
+    }
+
     .dropzone-restore.dragover {
       border-color: var(--border-success);
-    }
-
-    .dropzone-restore.dragover {
       background: var(--bg-success);
     }
 
     .dropzone-icon {
-      width: 26px;
-      height: 26px;
-      margin: 0 auto 5px;
+      width: 24px;
+      height: 24px;
+      margin-bottom: 1px;
       border-radius: 7px;
       background: var(--bg-info);
       color: var(--text-info);
       display: flex;
       align-items: center;
       justify-content: center;
+      flex-shrink: 0;
     }
 
     .dropzone-restore .dropzone-icon {
@@ -331,34 +381,46 @@
       font-size: 12px;
       font-weight: 600;
       color: var(--text-primary);
+      line-height: 1.25;
     }
 
     .dropzone-sub {
-      margin-top: 2px;
       font-size: 10.5px;
-      color: var(--text-secondary);
+      color: var(--text-tertiary);
+      line-height: 1.25;
     }
 
-    /* Progress & Toast */
+    /* Progress Strip */
+    .progress-strip {
+      flex-shrink: 0;
+      padding: 0 10px 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
     .progress-bar {
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 6px 9px;
+      gap: 7px;
+      padding: 6px 10px;
       border-radius: 8px;
       background: var(--bg-info);
       color: var(--text-info);
-      font-size: 11px;
+      border: 1px solid var(--border-info);
+      font-size: 11.5px;
+      font-weight: 500;
     }
 
     .progress-bar.restore {
       background: var(--bg-success);
       color: var(--text-success);
+      border-color: var(--border-success);
     }
 
     .spinner {
-      width: 11px;
-      height: 11px;
+      width: 12px;
+      height: 12px;
       border: 1.5px solid currentColor;
       border-top-color: transparent;
       border-radius: 50%;
@@ -370,54 +432,51 @@
       to { transform: rotate(360deg); }
     }
 
-    .toast {
-      display: none;
-      padding: 6px 9px;
-      border-radius: 8px;
-      font-size: 11px;
-      background: var(--bg-success);
-      color: var(--text-success);
-      border: 1px solid var(--border-success);
-      word-break: break-word;
-    }
-
-    .toast.warning {
-      background: var(--bg-warning);
-      color: var(--text-warning);
-      border-color: var(--border-warning);
-    }
-
-    .toast.error {
-      background: var(--bg-danger);
-      color: var(--text-danger);
-      border-color: var(--border-danger);
-    }
-
-    .toast.info {
-      background: var(--bg-info);
-      color: var(--text-info);
-      border-color: var(--border-info);
-    }
-
-    .toast.show {
-      display: block;
+    /* Main Scrollable Workspace */
+    .workspace {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 2px 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
     }
 
     /* Section Card & Unified File Lists */
     .section {
       border: 1px solid var(--border-primary);
       border-radius: var(--radius);
-      background: var(--bg-secondary);
+      background: var(--bg-surface);
+      box-shadow: var(--shadow-sm);
       overflow: hidden;
+      flex-shrink: 0;
     }
 
     .section-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 6px 9px;
-      font-size: 11px;
+      padding: 7px 10px;
+      font-size: 11.5px;
       font-weight: 600;
+      color: var(--text-secondary);
+      background: var(--bg-subtle);
+    }
+
+    .section-title-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .section-count {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-primary);
       color: var(--text-secondary);
     }
 
@@ -425,15 +484,20 @@
       border: none;
       background: transparent;
       color: var(--text-tertiary);
-      font-size: 10.5px;
+      font-family: inherit;
+      font-size: 11px;
       cursor: pointer;
-      padding: 1px 5px;
-      border-radius: 4px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      transition: color 0.15s ease, background 0.15s ease;
     }
 
     .btn-ghost:hover {
       color: var(--text-primary);
-      background: var(--bg-tertiary);
+      background: var(--bg-hover);
     }
 
     .file-list {
@@ -443,12 +507,13 @@
     }
 
     .empty-tip {
-      padding: 8px 9px;
-      font-size: 10.5px;
+      padding: 10px 12px;
+      font-size: 11px;
       color: var(--text-tertiary);
     }
 
     .file-entry {
+      padding: 8px 10px;
       border-bottom: 1px solid var(--border-primary);
     }
 
@@ -456,25 +521,12 @@
       border-bottom: none;
     }
 
-    .file-item {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding: 6px 9px;
-    }
-
-    .file-main {
-      min-width: 0;
-      flex: 1;
-    }
-
     .file-names {
       display: flex;
       align-items: center;
-      gap: 4px;
-      font-size: 11px;
+      gap: 5px;
       min-width: 0;
+      font-size: 12px;
     }
 
     .orig-name {
@@ -482,26 +534,32 @@
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      max-width: 44%;
+      flex: 1 1 0;
+      min-width: 0;
     }
 
     .arrow {
       color: var(--text-tertiary);
       flex-shrink: 0;
+      font-size: 11px;
     }
 
     .file-link-btn {
       border: none;
       font-family: var(--ui-font-mono);
-      font-size: 10.5px;
-      padding: 1px 5px;
-      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 2px 6px;
+      border-radius: 5px;
       cursor: pointer;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      flex: 0 1 auto;
+      min-width: 0;
       max-width: 56%;
       text-align: left;
+      transition: background 0.15s ease;
     }
 
     .file-link-btn.masked {
@@ -509,52 +567,101 @@
       background: var(--bg-info);
     }
 
+    .file-link-btn.masked:hover {
+      background: var(--bg-info-strong);
+      text-decoration: underline;
+    }
+
     .file-link-btn.restored {
       color: var(--text-success);
       background: var(--bg-success);
     }
 
-    .file-link-btn:hover {
+    .file-link-btn.restored:hover {
+      background: var(--bg-success-strong);
       text-decoration: underline;
     }
 
-    .file-meta {
-      margin-top: 2px;
-      font-size: 10px;
-      color: var(--text-tertiary);
+    /* Restored list mirrors masked list: keep left masked input compact, give remaining width to right restored filename */
+    #restoredList .orig-name {
+      flex: 0 0 auto;
+      max-width: 38%;
     }
 
-    .file-meta .ok { color: var(--text-success); }
-    .file-meta .warn { color: var(--text-warning); }
+    #restoredList .file-link-btn.restored {
+      flex: 0 1 auto;
+      min-width: 0;
+      max-width: none;
+      margin-left: auto;
+    }
+
+    .file-footer {
+      margin-top: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .file-meta {
+      font-size: 11px;
+      color: var(--text-tertiary);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .file-meta .ok { color: var(--text-success); font-weight: 500; }
+    .file-meta .warn { color: var(--text-warning); font-weight: 500; }
 
     .item-actions {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 5px;
       flex-shrink: 0;
     }
 
     .btn-chip {
+      height: 22px;
       border: 1px solid var(--border-secondary);
-      background: var(--bg-primary);
+      background: var(--bg-subtle);
       color: var(--text-secondary);
-      font-size: 10px;
-      padding: 2px 6px;
-      border-radius: 5px;
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 0 7px;
+      border-radius: 6px;
       cursor: pointer;
       white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
     }
 
     .btn-chip:hover {
       border-color: var(--border-info);
       color: var(--text-info);
+      background: var(--bg-surface);
+    }
+
+    .btn-chip.copied {
+      border-color: var(--border-success);
+      background: var(--bg-success);
+      color: var(--text-success);
     }
 
     .btn-chip.accent {
       border-color: var(--border-warning);
+      background: var(--bg-surface);
+      color: var(--text-warning);
+      font-weight: 600;
+    }
+
+    .btn-chip.accent:hover {
       background: var(--bg-warning);
       color: var(--text-warning);
-      font-weight: 500;
     }
 
     .btn-chip:disabled {
@@ -563,35 +670,33 @@
     }
 
     .source-badge {
-      font-size: 9.5px;
-      padding: 0 4px;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 5px;
       border-radius: 4px;
       flex-shrink: 0;
-      border: 1px solid var(--border-primary);
-      background: var(--bg-primary);
-      color: var(--text-secondary);
     }
 
     .source-badge.auto {
       background: var(--bg-info);
       color: var(--text-info);
-      border-color: transparent;
     }
 
     .source-badge.manual {
       background: var(--bg-success);
       color: var(--text-success);
-      border-color: transparent;
     }
 
-    /* NER Review Bar */
+    /* NER Review Sub-Card (Stacked 2-row alerts) */
     .ner-review {
-      border-top: 1px dashed var(--border-warning);
+      margin-top: 7px;
+      border: 1px solid var(--border-warning);
+      border-radius: 8px;
       background: var(--bg-warning);
-      padding: 6px 9px;
+      padding: 7px 8px;
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 6px;
     }
 
     .ner-review-head {
@@ -603,62 +708,237 @@
     }
 
     .ner-review-title {
-      font-size: 10.5px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
       font-weight: 600;
       color: var(--text-warning);
+      min-width: 0;
     }
 
     .ner-alert-list {
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 5px;
     }
 
     .ner-alert-row {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding: 4px 6px;
-      border-radius: 6px;
-      background: var(--bg-primary);
+      flex-direction: column;
+      gap: 5px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: var(--bg-surface);
       border: 1px solid var(--border-primary);
     }
 
     .ner-alert-info {
       display: flex;
-      align-items: center;
-      gap: 4px;
+      align-items: flex-start;
+      gap: 6px;
       min-width: 0;
-      flex: 1;
-      font-size: 10.5px;
+      font-size: 11.5px;
+      line-height: 1.4;
     }
 
     .ner-type-tag {
       font-size: 10px;
-      color: var(--text-warning);
       font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-warning);
+      color: var(--text-warning);
       flex-shrink: 0;
+      margin-top: 1px;
     }
 
     .ner-val {
       color: var(--text-primary);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      font-weight: 500;
+      word-break: break-all;
       user-select: text;
+      -webkit-user-select: text;
     }
 
-    /* Lower Zone: Adaptive Plaintext Reader */
+    .ner-alert-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    /* Slide-Over Overlay Drawer: Blacklist / Whitelist */
+    .lists-backdrop {
+      position: fixed;
+      top: 44px;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: var(--backdrop-bg);
+      z-index: 40;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .lists-panel {
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-primary);
+      box-shadow: var(--shadow-float);
+      padding: 10px 12px 12px;
+      max-height: calc(100vh - 58px);
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      animation: slideDown 0.14s ease-out;
+    }
+
+    @keyframes slideDown {
+      from { transform: translateY(-8px); }
+      to { transform: translateY(0); }
+    }
+
+    .lists-hint {
+      font-size: 11px;
+      color: var(--text-tertiary);
+    }
+
+    .list-block {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 9px;
+      border-radius: 8px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-primary);
+    }
+
+    .list-block-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .list-block-title.bl { color: var(--text-danger); }
+    .list-block-title.wl { color: var(--text-success); }
+
+    .tag-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .word-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-primary);
+      color: var(--text-primary);
+    }
+
+    .word-tag button {
+      border: none;
+      background: transparent;
+      color: var(--text-tertiary);
+      cursor: pointer;
+      font-size: 12px;
+      line-height: 1;
+      padding: 0 1px;
+    }
+
+    .word-tag button:hover {
+      color: var(--text-danger);
+    }
+
+    .word-form {
+      display: flex;
+      gap: 6px;
+    }
+
+    .word-input {
+      flex: 1;
+      min-width: 0;
+      height: 26px;
+      border: 1px solid var(--border-secondary);
+      border-radius: 6px;
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 11.5px;
+      padding: 0 8px;
+      outline: none;
+    }
+
+    .word-input:focus {
+      border-color: var(--border-info);
+    }
+
+    /* Floating Toast Overlay (Top-docked below topbar, zero layout shift, never obscures reader) */
+    .toast {
+      position: fixed;
+      left: 10px;
+      right: 10px;
+      top: 52px;
+      z-index: 60;
+      pointer-events: none;
+      padding: 8px 11px;
+      border-radius: 9px;
+      font-size: 11.5px;
+      font-weight: 500;
+      background: var(--bg-surface);
+      color: var(--text-success);
+      border: 1px solid var(--border-success);
+      border-left-width: 3.5px;
+      box-shadow: var(--shadow-float);
+      word-break: break-word;
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(-6px);
+      transition: opacity 0.16s ease, transform 0.16s ease, visibility 0.16s ease;
+    }
+
+    .toast.warning {
+      color: var(--text-warning);
+      border-color: var(--border-warning);
+    }
+
+    .toast.error {
+      color: var(--text-danger);
+      border-color: var(--border-danger);
+    }
+
+    .toast.info {
+      color: var(--text-info);
+      border-color: var(--border-info);
+    }
+
+    .toast.show {
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0);
+    }
+
+    /* Lower Zone: Adaptive Plaintext Reader Dock */
     .reader-dock {
       border-top: 1px solid var(--border-primary);
-      background: var(--bg-secondary);
+      background: var(--bg-surface);
       flex-shrink: 0;
       display: flex;
       flex-direction: column;
+      z-index: 20;
     }
 
     .reader-bar {
+      min-height: 38px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -670,15 +950,16 @@
     .reader-status {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 7px;
       min-width: 0;
-      font-size: 11px;
+      font-size: 11.5px;
       color: var(--text-secondary);
     }
 
-    .reader-status strong {
-      color: var(--text-primary);
-      font-weight: 600;
+    #readerSummary {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .reader-dot {
@@ -686,11 +967,14 @@
       height: 7px;
       border-radius: 50%;
       background: var(--text-tertiary);
+      opacity: 0.6;
       flex-shrink: 0;
     }
 
     .reader-dot.active {
       background: var(--text-success);
+      opacity: 1;
+      box-shadow: 0 0 0 3px var(--bg-success);
     }
 
     .reader-actions {
@@ -702,13 +986,13 @@
 
     .reader-body {
       border-top: 1px solid var(--border-primary);
-      background: var(--bg-primary);
+      background: var(--bg-subtle);
       padding: 10px 12px;
-      max-height: 60vh;
+      max-height: min(44vh, 320px);
       overflow-y: auto;
       user-select: text;
       -webkit-user-select: text;
-      font-size: 12px;
+      font-size: 12.5px;
       line-height: 1.55;
       color: var(--text-primary);
       word-break: break-word;
@@ -719,24 +1003,25 @@
       font-weight: 600;
       line-height: 1.35;
     }
-    .reader-body h1 { font-size: 14.5px; }
-    .reader-body h2 { font-size: 13.5px; }
-    .reader-body h3 { font-size: 12.5px; }
+    .reader-body h1 { font-size: 15px; }
+    .reader-body h2 { font-size: 14px; }
+    .reader-body h3 { font-size: 13px; }
     .reader-body p { margin: 4px 0; }
     .reader-body ul, .reader-body ol { margin: 4px 0 4px 18px; }
     .reader-body li { margin: 2px 0; }
     .reader-body blockquote {
       margin: 5px 0;
-      padding: 3px 8px;
+      padding: 4px 9px;
       border-left: 3px solid var(--border-info);
-      background: var(--bg-secondary);
+      background: var(--bg-surface);
       color: var(--text-secondary);
+      border-radius: 0 5px 5px 0;
     }
     .reader-body pre {
       margin: 6px 0;
-      padding: 7px 9px;
-      border-radius: 6px;
-      background: var(--bg-secondary);
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: var(--bg-surface);
       border: 1px solid var(--border-primary);
       font-family: var(--ui-font-mono);
       font-size: 11px;
@@ -746,7 +1031,7 @@
     .reader-body code {
       font-family: var(--ui-font-mono);
       font-size: 11px;
-      background: var(--bg-secondary);
+      background: var(--bg-surface);
       padding: 1px 4px;
       border-radius: 4px;
     }
@@ -771,42 +1056,127 @@
   </style>
 </head>
 <body>
-  <!-- Top Bar -->
+  <!-- Single-Line Top Bar -->
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-icon" aria-hidden="true">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-        </svg>
-      </span>
-      <span>隐私保护</span>
+    <div class="brand-group">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          </svg>
+        </span>
+        <span>隐私保护</span>
+      </div>
+      <span id="vaultBadge" class="vault-badge" title="隐私映射库已收录敏感词条数">词库 0</span>
     </div>
+
     <div class="top-actions">
-      <button id="btnOnTop" class="btn-top active" type="button" title="切换窗口始终置顶">置顶</button>
-      <button id="btnAutoOverwrite" class="btn-top" type="button" title="开启后，剪贴板命中含已知占位符的 AI 回复时自动覆写为明文">自动覆写</button>
-      <button id="btnMaskClipboard" class="btn-top" type="button" title="将当前剪贴板中的文本就地脱敏并写回剪贴板">脱敏剪贴板</button>
-      <button id="btnListsToggle" class="btn-top" type="button" title="管理全局黑名单（强制脱敏）与白名单（永不脱敏）">黑白名单</button>
+      <button id="btnMaskClipboard" class="btn-top" type="button" title="将当前剪贴板中的文本就地脱敏并写回剪贴板">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="2" width="6" height="4" rx="1"/>
+          <path d="M9 4H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/>
+          <path d="M9 14l2 2 4-4"/>
+        </svg>
+        <span>剪贴板</span>
+      </button>
+
+      <button id="btnAutoOverwrite" class="btn-top" type="button" title="开启后，剪贴板命中含已知占位符的 AI 回复时自动覆写为明文">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>覆写</span>
+      </button>
+
+      <button id="btnListsToggle" class="btn-top" type="button" title="管理全局黑名单（强制脱敏）与白名单（永不脱敏）" aria-label="黑白名单">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="4" y1="6" x2="20" y2="6"/>
+          <line x1="4" y1="12" x2="20" y2="12"/>
+          <line x1="4" y1="18" x2="14" y2="18"/>
+        </svg>
+        <span id="listsTotalBadge" class="count-pill hidden">0</span>
+      </button>
+
+      <button id="btnOnTop" class="btn-top icon-only active" type="button" title="窗口始终置顶中（点击取消置顶）" aria-label="窗口置顶">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 17v5"/>
+          <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>
+        </svg>
+      </button>
     </div>
   </header>
 
-  <!-- Main Workspace -->
-  <main class="workspace">
-    <!-- Collapsible Blacklist / Whitelist Manager -->
-    <section id="listsPanel" class="lists-panel hidden" aria-label="黑白名单管理">
-      <div class="lists-head">
-        <span>黑白名单管理</span>
-        <button id="btnListsClose" class="btn-ghost" type="button">关闭</button>
+  <!-- Pinned Side-by-Side Drop Deck -->
+  <section class="drop-deck" aria-label="文件拖拽区">
+    <div id="maskDrop" class="dropzone" role="button" tabindex="0">
+      <div class="dropzone-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="17 8 12 3 7 8"/>
+          <line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
       </div>
-      <div class="lists-hint">同一词条同时命中黑白名单或地名库时，黑名单优先。</div>
+      <div class="dropzone-title">脱敏文件</div>
+      <div class="dropzone-sub">拖入或点击</div>
+    </div>
 
+    <div id="restoreDrop" class="dropzone dropzone-restore" role="button" tabindex="0">
+      <div class="dropzone-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="1 4 1 10 7 10"/>
+          <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+        </svg>
+      </div>
+      <div class="dropzone-title">还原文件</div>
+      <div class="dropzone-sub">拖入 / 自动嗅探</div>
+    </div>
+  </section>
+
+  <!-- Active Progress Banners -->
+  <div id="progressStrip" class="progress-strip hidden">
+    <div id="maskProgress" class="progress-bar hidden" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="maskProgressText">脱敏中…</span>
+    </div>
+    <div id="restoreProgress" class="progress-bar restore hidden" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="restoreProgressText">还原中…</span>
+    </div>
+  </div>
+
+  <!-- Main Scrollable Lists -->
+  <main class="workspace">
+    <section id="maskedSection" class="section">
+      <div class="section-head">
+        <div class="section-title-group">
+          <span>已脱敏</span>
+          <span id="maskedCount" class="section-count">0</span>
+        </div>
+        <button id="btnClearMasked" class="btn-ghost hidden" type="button">清空</button>
+      </div>
+      <div id="maskedList" class="file-list"></div>
+    </section>
+
+    <section id="restoredSection" class="section">
+      <div class="section-head">
+        <div class="section-title-group">
+          <span>已还原</span>
+          <span id="restoredCount" class="section-count">0</span>
+        </div>
+        <button id="btnClearRestored" class="btn-ghost hidden" type="button">清空</button>
+      </div>
+      <div id="restoredList" class="file-list"></div>
+    </section>
+  </main>
+
+  <!-- Slide-Over Overlay Drawer: Blacklist / Whitelist -->
+  <div id="listsBackdrop" class="lists-backdrop hidden" role="dialog" aria-modal="true" aria-label="黑白名单">
+    <section id="listsPanel" class="lists-panel">
       <div class="list-block">
         <div class="list-block-title bl">
-          <span>黑名单 · 强制脱敏（[[CUSTOM_N]]）</span>
+          <span>黑名单 · 强制脱敏</span>
           <span id="blCount">0</span>
         </div>
         <div id="blTags" class="tag-wrap"></div>
         <form id="blForm" class="word-form">
-          <input id="blInput" class="word-input" type="text" placeholder="添加强制脱敏词条…" />
+          <input id="blInput" class="word-input" type="text" placeholder="输入词条…" />
           <button class="btn-chip" type="submit">添加</button>
         </form>
       </div>
@@ -818,78 +1188,27 @@
         </div>
         <div id="wlTags" class="tag-wrap"></div>
         <form id="wlForm" class="word-form">
-          <input id="wlInput" class="word-input" type="text" placeholder="添加永不脱敏词条…" />
+          <input id="wlInput" class="word-input" type="text" placeholder="输入词条…" />
           <button class="btn-chip" type="submit">添加</button>
         </form>
       </div>
     </section>
+  </div>
 
-    <!-- Upper Zone: Mask (To Cloud) -->
-    <div id="maskDrop" class="dropzone" role="button" tabindex="0">
-      <div class="dropzone-icon" aria-hidden="true">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-          <polyline points="17 8 12 3 7 8"/>
-          <line x1="12" y1="3" x2="12" y2="15"/>
-        </svg>
-      </div>
-      <div class="dropzone-title">拖入原件脱敏（去云端）</div>
-      <div class="dropzone-sub">点击选择或直接拖入，脱敏后自动复制文件</div>
-    </div>
+  <!-- Floating Toast -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-    <div id="maskProgress" class="progress-bar hidden" role="status">
-      <span class="spinner" aria-hidden="true"></span>
-      <span id="maskProgressText">正在本地脱敏…</span>
-    </div>
-
-    <div id="toast" class="toast" role="status" aria-live="polite"></div>
-
-    <!-- Masked Files List -->
-    <section id="maskedSection" class="section">
-      <div class="section-head">
-        <span>已脱敏文件 (<span id="maskedCount">0</span>)</span>
-        <button id="btnClearMasked" class="btn-ghost hidden" type="button">清空列表</button>
-      </div>
-      <div id="maskedList" class="file-list"></div>
-    </section>
-
-    <!-- Middle Zone: File Restore (Back to Local) -->
-    <div id="restoreDrop" class="dropzone dropzone-restore" role="button" tabindex="0">
-      <div class="dropzone-icon" aria-hidden="true">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="1 4 1 10 7 10"/>
-          <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
-        </svg>
-      </div>
-      <div class="dropzone-title">拖入文件还原（回本地）</div>
-      <div class="dropzone-sub">还原至 restored/，同时自动嗅探下载目录</div>
-    </div>
-
-    <div id="restoreProgress" class="progress-bar restore hidden" role="status">
-      <span class="spinner" aria-hidden="true"></span>
-      <span id="restoreProgressText">正在还原…</span>
-    </div>
-
-    <!-- Restored Files List -->
-    <section id="restoredSection" class="section">
-      <div class="section-head">
-        <span>已还原文件 (<span id="restoredCount">0</span>)</span>
-        <button id="btnClearRestored" class="btn-ghost hidden" type="button">清空列表</button>
-      </div>
-      <div id="restoredList" class="file-list"></div>
-    </section>
-  </main>
-
-  <!-- Lower Zone: Adaptive Plaintext Reader -->
+  <!-- Lower Zone: Adaptive Plaintext Reader Dock -->
   <section id="readerDock" class="reader-dock" aria-label="明文阅读区">
     <div id="readerBar" class="reader-bar">
       <div class="reader-status">
         <span id="readerDot" class="reader-dot"></span>
-        <span id="readerSummary">明文阅读区 · 等待剪贴板命中占位符</span>
+        <span id="readerSummary">明文阅读区</span>
       </div>
       <div class="reader-actions">
-        <button id="btnCopyPlain" class="btn-chip hidden" type="button">复制明文</button>
-        <button id="btnToggleReader" class="btn-ghost hidden" type="button">收起</button>
+        <button id="btnCopyPlain" class="btn-chip hidden" type="button">复制</button>
+        <button id="btnClearPlain" class="btn-ghost hidden" type="button">清空</button>
+        <button id="btnToggleReader" class="btn-ghost hidden" type="button">展开</button>
       </div>
     </div>
     <div id="readerBody" class="reader-body hidden">
@@ -957,11 +1276,13 @@
       };
 
       // DOM elements
+      const vaultBadge = document.getElementById('vaultBadge');
       const btnOnTop = document.getElementById('btnOnTop');
       const btnAutoOverwrite = document.getElementById('btnAutoOverwrite');
       const btnMaskClipboard = document.getElementById('btnMaskClipboard');
       const btnListsToggle = document.getElementById('btnListsToggle');
-      const btnListsClose = document.getElementById('btnListsClose');
+      const listsTotalBadge = document.getElementById('listsTotalBadge');
+      const listsBackdrop = document.getElementById('listsBackdrop');
       const listsPanel = document.getElementById('listsPanel');
       const blCount = document.getElementById('blCount');
       const blTags = document.getElementById('blTags');
@@ -973,16 +1294,15 @@
       const wlInput = document.getElementById('wlInput');
 
       const maskDrop = document.getElementById('maskDrop');
+      const restoreDrop = document.getElementById('restoreDrop');
+      const progressStrip = document.getElementById('progressStrip');
       const maskProgress = document.getElementById('maskProgress');
-      const maskProgressText = document.getElementById('maskProgressText');
+      const restoreProgress = document.getElementById('restoreProgress');
       const toast = document.getElementById('toast');
       const maskedCount = document.getElementById('maskedCount');
       const maskedList = document.getElementById('maskedList');
       const btnClearMasked = document.getElementById('btnClearMasked');
 
-      const restoreDrop = document.getElementById('restoreDrop');
-      const restoreProgress = document.getElementById('restoreProgress');
-      const restoreProgressText = document.getElementById('restoreProgressText');
       const restoredCount = document.getElementById('restoredCount');
       const restoredList = document.getElementById('restoredList');
       const btnClearRestored = document.getElementById('btnClearRestored');
@@ -991,9 +1311,49 @@
       const readerDot = document.getElementById('readerDot');
       const readerSummary = document.getElementById('readerSummary');
       const btnCopyPlain = document.getElementById('btnCopyPlain');
+      const btnClearPlain = document.getElementById('btnClearPlain');
       const btnToggleReader = document.getElementById('btnToggleReader');
       const readerBody = document.getElementById('readerBody');
       const readerContent = document.getElementById('readerContent');
+
+      // Pure-DOM SVG Icon Helper
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      function createSvgIcon(shapes, size) {
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('width', String(size || 11));
+        svg.setAttribute('height', String(size || 11));
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        svg.setAttribute('aria-hidden', 'true');
+        shapes.forEach((shape) => {
+          const el = document.createElementNS(SVG_NS, shape.tag);
+          Object.keys(shape.attrs).forEach((k) => {
+            el.setAttribute(k, String(shape.attrs[k]));
+          });
+          svg.appendChild(el);
+        });
+        return svg;
+      }
+
+      const ICON_COPY = [
+        { tag: 'rect', attrs: { x: 9, y: 9, width: 13, height: 13, rx: 2 } },
+        { tag: 'path', attrs: { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' } },
+      ];
+      const ICON_CHECK = [
+        { tag: 'polyline', attrs: { points: '20 6 9 17 4 12' } },
+      ];
+      const ICON_FOLDER = [
+        { tag: 'path', attrs: { d: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z' } },
+      ];
+      const ICON_ALERT = [
+        { tag: 'path', attrs: { d: 'M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z' } },
+        { tag: 'line', attrs: { x1: 12, y1: 9, x2: 12, y2: 13 } },
+        { tag: 'line', attrs: { x1: 12, y1: 17, x2: 12.01, y2: 17 } },
+      ];
 
       let toastTimer = null;
       function showToast(msg, variant) {
@@ -1002,7 +1362,26 @@
         clearTimeout(toastTimer);
         toastTimer = setTimeout(() => {
           toast.classList.remove('show');
-        }, variant === 'error' ? 4800 : 3800);
+        }, variant === 'error' ? 4800 : 3600);
+      }
+
+      let progressSafetyTimers = { mask: null, restore: null };
+      function setProgress(mode, visible) {
+        const bar = mode === 'mask' ? maskProgress : restoreProgress;
+        bar.classList.toggle('hidden', !visible);
+        clearTimeout(progressSafetyTimers[mode]);
+        if (visible) {
+          progressSafetyTimers[mode] = setTimeout(() => {
+            bar.classList.add('hidden');
+            syncProgressStrip();
+          }, 15000);
+        }
+        syncProgressStrip();
+      }
+
+      function syncProgressStrip() {
+        const anyOpen = !maskProgress.classList.contains('hidden') || !restoreProgress.classList.contains('hidden');
+        progressStrip.classList.toggle('hidden', !anyOpen);
       }
 
       function formatError(err) {
@@ -1018,11 +1397,46 @@
         return (n / 1048576).toFixed(1) + ' MB';
       }
 
+      function renderVaultStats() {
+        const entries = Number(state.vaultStats && state.vaultStats.entries) || 0;
+        const files = Number(state.vaultStats && state.vaultStats.files) || 0;
+        vaultBadge.textContent = `词库 ${entries}`;
+        vaultBadge.classList.toggle('has-items', entries > 0);
+        vaultBadge.title = `隐私映射库已收录 ${entries} 条敏感词映射（关联 ${files} 个文件）`;
+      }
+
+      function refreshVaultStats() {
+        adapter.getState().then((st) => {
+          if (st && st.vaultStats) {
+            state.vaultStats = st.vaultStats;
+            renderVaultStats();
+          }
+        }).catch(() => {});
+      }
+
       function applyOptionsUI() {
-        btnOnTop.classList.toggle('active', Boolean(state.onTop));
-        btnOnTop.textContent = state.onTop ? '置顶中' : '置顶';
-        btnAutoOverwrite.classList.toggle('active-success', Boolean(state.autoOverwrite));
-        btnAutoOverwrite.textContent = state.autoOverwrite ? '自动覆写:开' : '自动覆写';
+        const onTop = Boolean(state.onTop);
+        btnOnTop.classList.toggle('active', onTop);
+        btnOnTop.title = onTop ? '窗口始终置顶中（点击取消置顶）' : '窗口未置顶（点击开启置顶）';
+        btnOnTop.setAttribute('aria-pressed', String(onTop));
+
+        const auto = Boolean(state.autoOverwrite);
+        btnAutoOverwrite.classList.toggle('active-success', auto);
+        btnAutoOverwrite.setAttribute('aria-pressed', String(auto));
+        btnAutoOverwrite.title = auto
+          ? '自动覆写已开启：剪贴板命中占位符时自动覆写为明文'
+          : '自动覆写已关闭：命中占位符时仅在下方明文区展示';
+      }
+
+      function setButtonCopiedFeedback(btn, restoreFactory) {
+        if (!btn) return;
+        clearTimeout(btn._copyTimer);
+        btn.classList.add('copied');
+        btn.replaceChildren(createSvgIcon(ICON_CHECK, 11), document.createTextNode('已复制'));
+        btn._copyTimer = setTimeout(() => {
+          btn.classList.remove('copied');
+          restoreFactory();
+        }, 1600);
       }
 
       function renderTagList(container, countEl, words, isBlacklist) {
@@ -1031,7 +1445,7 @@
         if (words.length === 0) {
           const empty = document.createElement('span');
           empty.className = 'lists-hint';
-          empty.textContent = isBlacklist ? '暂无黑名单词条' : '暂无白名单词条';
+          empty.textContent = '暂无';
           container.appendChild(empty);
           return;
         }
@@ -1068,6 +1482,15 @@
       function renderLists() {
         renderTagList(blTags, blCount, state.blacklist, true);
         renderTagList(wlTags, wlCount, state.whitelist, false);
+        const total = state.blacklist.length + state.whitelist.length;
+        listsTotalBadge.textContent = String(total);
+        listsTotalBadge.classList.toggle('hidden', total === 0);
+      }
+
+      function setListsDrawerOpen(open) {
+        const isOpen = Boolean(open);
+        listsBackdrop.classList.toggle('hidden', !isOpen);
+        btnListsToggle.classList.toggle('active', isOpen);
       }
 
       function createFileActions(filePath) {
@@ -1077,15 +1500,21 @@
         const copyBtn = document.createElement('button');
         copyBtn.className = 'btn-chip';
         copyBtn.type = 'button';
-        copyBtn.textContent = '复制文件';
+        copyBtn.title = '复制脱敏/还原后的文件到剪贴板';
+        const resetCopyLabel = () => {
+          copyBtn.replaceChildren(createSvgIcon(ICON_COPY, 11), document.createTextNode('复制'));
+        };
+        resetCopyLabel();
+
         copyBtn.addEventListener('click', async () => {
           copyBtn.disabled = true;
           try {
             const res = await adapter.copyFileToClipboard(filePath);
             if (res && res.ok) {
-              showToast('已复制文件到剪贴板，可直接粘贴', 'success');
+              setButtonCopiedFeedback(copyBtn, resetCopyLabel);
+              showToast('已复制文件', 'success');
             } else {
-              showToast((res && res.error) || '复制失败，请点击「定位目录」拖入', 'warning');
+              showToast((res && res.error) || '复制失败，请从目录拖入', 'warning');
             }
           } catch (err) {
             showToast('复制失败：' + formatError(err), 'error');
@@ -1097,7 +1526,8 @@
         const revealBtn = document.createElement('button');
         revealBtn.className = 'btn-chip';
         revealBtn.type = 'button';
-        revealBtn.textContent = '定位目录';
+        revealBtn.title = '在系统文件管理器中定位该文件';
+        revealBtn.append(createSvgIcon(ICON_FOLDER, 11), document.createTextNode('目录'));
         revealBtn.addEventListener('click', async () => {
           revealBtn.disabled = true;
           try {
@@ -1123,9 +1553,10 @@
           if (Array.isArray(res.blacklist)) state.blacklist = res.blacklist;
           renderLists();
           renderMaskedFiles();
+          refreshVaultStats();
           const updated = res.file || {};
           if (!updated.pendingReview && res.clipboardCopied) {
-            showToast(`${msg}；已复制脱敏文件，可切到浏览器粘贴`, 'success');
+            showToast(`${msg}，已复制文件`, 'success');
           } else if (!updated.pendingReview && res.clipboardError) {
             showToast(`${msg}（${res.clipboardError}）`, 'warning');
           } else {
@@ -1147,7 +1578,7 @@
         if (list.length === 0) {
           const empty = document.createElement('div');
           empty.className = 'empty-tip';
-          empty.textContent = '暂无已脱敏文件';
+          empty.textContent = '暂无文件';
           maskedList.appendChild(empty);
           return;
         }
@@ -1159,12 +1590,7 @@
           const entry = document.createElement('div');
           entry.className = 'file-entry';
 
-          const row = document.createElement('div');
-          row.className = 'file-item';
-
-          const main = document.createElement('div');
-          main.className = 'file-main';
-
+          // Row 1: Full-width file names
           const names = document.createElement('div');
           names.className = 'file-names';
 
@@ -1190,6 +1616,10 @@
 
           names.append(orig, arrow, openBtn);
 
+          // Row 2: Metadata + Actions
+          const footer = document.createElement('div');
+          footer.className = 'file-footer';
+
           const meta = document.createElement('div');
           meta.className = 'file-meta';
           const status = document.createElement('span');
@@ -1204,10 +1634,9 @@
           const sizeSpan = document.createElement('span');
           sizeSpan.textContent = ` · ${formatSize(f.size)}`;
           meta.append(status, sizeSpan);
-          main.append(names, meta);
 
-          row.append(main, createFileActions(f.maskedPath || ''));
-          entry.appendChild(row);
+          footer.append(meta, createFileActions(f.maskedPath || ''));
+          entry.append(names, footer);
 
           if (isPending) {
             const review = document.createElement('div');
@@ -1217,7 +1646,7 @@
             head.className = 'ner-review-head';
             const title = document.createElement('span');
             title.className = 'ner-review-title';
-            title.textContent = `NER 二次审查 (${alerts.length} 项)`;
+            title.append(createSvgIcon(ICON_ALERT, 12), document.createTextNode(`待复核 (${alerts.length})`));
 
             const bulk = document.createElement('div');
             bulk.className = 'item-actions';
@@ -1225,7 +1654,7 @@
             const maskAllBtn = document.createElement('button');
             maskAllBtn.className = 'btn-chip accent';
             maskAllBtn.type = 'button';
-            maskAllBtn.textContent = '全部脱敏';
+            maskAllBtn.textContent = '全脱敏';
             maskAllBtn.addEventListener('click', (e) => {
               e.stopPropagation();
               handleNerResolve(
@@ -1239,7 +1668,7 @@
             const ignoreAllBtn = document.createElement('button');
             ignoreAllBtn.className = 'btn-chip';
             ignoreAllBtn.type = 'button';
-            ignoreAllBtn.textContent = '全部忽略';
+            ignoreAllBtn.textContent = '全忽略';
             ignoreAllBtn.addEventListener('click', (e) => {
               e.stopPropagation();
               handleNerResolve(
@@ -1254,6 +1683,7 @@
             toggleBtn.className = 'btn-ghost';
             toggleBtn.type = 'button';
             toggleBtn.textContent = '▾';
+            toggleBtn.title = '展开/收起疑似项';
 
             bulk.append(maskAllBtn, ignoreAllBtn, toggleBtn);
             head.append(title, bulk);
@@ -1275,52 +1705,51 @@
               aInfo.className = 'ner-alert-info';
               const tag = document.createElement('span');
               tag.className = 'ner-type-tag';
-              tag.textContent = `[${a.label || a.type || '实体'}]`;
+              tag.textContent = a.label || a.type || '实体';
               const val = document.createElement('span');
               val.className = 'ner-val';
-              val.title = a.value || '';
               val.textContent = a.value || '';
               aInfo.append(tag, val);
 
               const aBtns = document.createElement('div');
-              aBtns.className = 'item-actions';
+              aBtns.className = 'ner-alert-actions';
 
               const btnIgnore = document.createElement('button');
               btnIgnore.className = 'btn-chip';
               btnIgnore.type = 'button';
-              btnIgnore.textContent = '本次忽略';
+              btnIgnore.textContent = '忽略';
               btnIgnore.addEventListener('click', () => {
                 handleNerResolve(
                   review,
                   f.jobId || f.maskedName,
                   { ignore: [{ type: a.type, value: a.value }] },
-                  `已本次忽略「${a.value}」`
+                  `已忽略「${a.value}」`
                 );
               });
 
               const btnWl = document.createElement('button');
               btnWl.className = 'btn-chip';
               btnWl.type = 'button';
-              btnWl.textContent = '加白名单';
+              btnWl.textContent = '白名单';
               btnWl.addEventListener('click', () => {
                 handleNerResolve(
                   review,
                   f.jobId || f.maskedName,
                   { whitelist: [a.value] },
-                  `已加入全局白名单「${a.value}」`
+                  `已加白名单「${a.value}」`
                 );
               });
 
               const btnMask = document.createElement('button');
               btnMask.className = 'btn-chip accent';
               btnMask.type = 'button';
-              btnMask.textContent = '二次脱敏';
+              btnMask.textContent = '脱敏';
               btnMask.addEventListener('click', () => {
                 handleNerResolve(
                   review,
                   f.jobId || f.maskedName,
                   { mask: [{ type: a.type, value: a.value }] },
-                  `已二次脱敏「${a.value}」`
+                  `已脱敏「${a.value}」`
                 );
               });
 
@@ -1346,7 +1775,7 @@
         if (list.length === 0) {
           const empty = document.createElement('div');
           empty.className = 'empty-tip';
-          empty.textContent = '暂无已还原文件';
+          empty.textContent = '暂无文件';
           restoredList.appendChild(empty);
           return;
         }
@@ -1354,12 +1783,6 @@
         list.forEach((item) => {
           const entry = document.createElement('div');
           entry.className = 'file-entry';
-
-          const row = document.createElement('div');
-          row.className = 'file-item';
-
-          const main = document.createElement('div');
-          main.className = 'file-main';
 
           const names = document.createElement('div');
           names.className = 'file-names';
@@ -1391,11 +1814,14 @@
 
           names.append(badge, inp, arrow, openBtn);
 
+          const footer = document.createElement('div');
+          footer.className = 'file-footer';
+
           const meta = document.createElement('div');
           meta.className = 'file-meta';
           const okSpan = document.createElement('span');
           okSpan.className = 'ok';
-          okSpan.textContent = `已还原 ${Number(item.restoredCount) || 0} 处`;
+          okSpan.textContent = `● 已还原 ${Number(item.restoredCount) || 0} 处`;
           meta.append(okSpan);
 
           const missing = Number(item.missingCount) || 0;
@@ -1406,9 +1832,8 @@
             meta.append(missSpan);
           }
 
-          main.append(names, meta);
-          row.append(main, createFileActions(item.restoredPath || ''));
-          entry.appendChild(row);
+          footer.append(meta, createFileActions(item.restoredPath || ''));
+          entry.append(names, footer);
           restoredList.appendChild(entry);
         });
       }
@@ -1584,18 +2009,24 @@
         true
       );
 
+      function resetCopyPlainLabel() {
+        btnCopyPlain.replaceChildren(createSvgIcon(ICON_COPY, 11), document.createTextNode('复制'));
+      }
+      resetCopyPlainLabel();
+
       function setReaderState(expanded, summaryText) {
         state.readerExpanded = Boolean(expanded) && Boolean(state.plainText);
         const hasText = Boolean(state.plainText);
         readerDot.classList.toggle('active', hasText);
         btnCopyPlain.classList.toggle('hidden', !hasText);
+        btnClearPlain.classList.toggle('hidden', !hasText);
         btnToggleReader.classList.toggle('hidden', !hasText);
         readerBody.classList.toggle('hidden', !state.readerExpanded);
         btnToggleReader.textContent = state.readerExpanded ? '收起' : '展开';
         if (summaryText) {
           readerSummary.textContent = summaryText;
         } else if (!hasText) {
-          readerSummary.textContent = '明文阅读区 · 等待剪贴板命中占位符';
+          readerSummary.textContent = '明文阅读区';
         }
       }
 
@@ -1604,11 +2035,11 @@
         state.plainText = String(payload.restoredText);
         renderSafeMarkdown(readerContent, state.plainText);
         const count = Number(payload.restoredCount) || 0;
-        let summary = `已还原明文 (${count} 处)`;
+        let summary = `明文 (${count} 处)`;
         if (payload.overwritten) {
-          summary += ' · 已写回剪贴板';
+          summary += ' · 已覆写';
         } else if (payload.abortedByChange) {
-          summary += ' · 剪贴板已变更，仅阅读区保留';
+          summary += ' · 剪贴板已变';
         }
         setReaderState(true, summary);
       }
@@ -1625,6 +2056,7 @@
           state.maskedFiles = res.maskedFiles;
           renderMaskedFiles();
         }
+        refreshVaultStats();
         if (Array.isArray(res.errors) && res.errors.length > 0) {
           showToast('部分文件脱敏失败：' + res.errors[0].error, 'error');
           return;
@@ -1633,12 +2065,12 @@
         if (files.length === 0) return;
         const hasPending = files.some((f) => f && f.pendingReview);
         if (hasPending) {
-          showToast('脱敏完成，请先处理 NER 二次审查疑似项', 'warning');
+          showToast('请先处理待复核项', 'warning');
         } else if (res.clipboardCopied) {
-          showToast('已复制脱敏文件，可切到浏览器粘贴（或点击「定位目录」拖入）', 'success');
+          showToast('脱敏完成，已复制文件', 'success');
         } else {
           showToast(
-            res.clipboardError || '脱敏完成，请点击「定位目录」拖入浏览器',
+            res.clipboardError || '脱敏完成',
             'info'
           );
         }
@@ -1659,44 +2091,51 @@
         if (files.length > 0) {
           const first = files[0];
           showToast(
-            `已还原至 restored/：${first.restoredName}（${first.restoredCount || 0} 处）`,
+            `已还原：${first.restoredName}（${first.restoredCount || 0} 处）`,
             'success'
           );
         } else if (skipped.length > 0) {
-          showToast(skipped[0].reason || '未命中已知占位符，已跳过', 'info');
+          showToast(skipped[0].reason || '未命中占位符，已跳过', 'info');
         }
       }
 
       // Events pushed from Python backend (drag-drop, clipboard monitor, downloads watcher)
       window.__desktopPush = function (eventName, payload) {
         if (eventName === 'mask-result') {
-          maskProgress.classList.add('hidden');
+          setProgress('mask', false);
           handleMaskResponse(payload);
         } else if (eventName === 'restore-result') {
-          restoreProgress.classList.add('hidden');
+          setProgress('restore', false);
           handleRestoreResponse(payload);
         } else if (eventName === 'clipboard-restored') {
           showRestoredPlaintext(payload);
         } else if (eventName === 'auto-restored') {
           adapter.getState().then((st) => {
-            if (st && Array.isArray(st.restoredFiles)) {
-              state.restoredFiles = st.restoredFiles;
-              renderRestoredFiles();
+            if (st) {
+              if (Array.isArray(st.restoredFiles)) {
+                state.restoredFiles = st.restoredFiles;
+                renderRestoredFiles();
+              }
+              if (st.vaultStats) {
+                state.vaultStats = st.vaultStats;
+                renderVaultStats();
+              }
             }
           }).catch(() => {});
           if (payload && payload.restoredName) {
-            showToast(`已自动嗅探并还原：${payload.restoredName}`, 'success');
+            showToast(`已自动还原：${payload.restoredName}`, 'success');
           }
         } else if (eventName === 'drop-no-path') {
-          showToast('未能获取拖入文件路径，请点击区域选择文件', 'warning');
+          setProgress('mask', false);
+          setProgress('restore', false);
+          showToast('未获取到路径，请点击选择', 'warning');
         }
       };
 
-      // Drag visual highlights + prevent WebView navigation on missed drops
+      // Drag visual highlights + drop loading + prevent WebView navigation on missed drops
       function wireDropVisual(zone, mode) {
         zone.addEventListener('click', async () => {
-          const prog = mode === 'mask' ? maskProgress : restoreProgress;
-          prog.classList.remove('hidden');
+          setProgress(mode, true);
           try {
             const res = await adapter.pickFiles(mode);
             if (mode === 'mask') handleMaskResponse(res);
@@ -1704,7 +2143,7 @@
           } catch (err) {
             showToast('选择文件失败：' + formatError(err), 'error');
           } finally {
-            prog.classList.add('hidden');
+            setProgress(mode, false);
           }
         });
         zone.addEventListener('keydown', (e) => {
@@ -1720,10 +2159,12 @@
             zone.classList.add('dragover');
           });
         });
-        ['dragleave', 'drop'].forEach((ev) => {
-          zone.addEventListener(ev, () => {
-            zone.classList.remove('dragover');
-          });
+        zone.addEventListener('dragleave', () => {
+          zone.classList.remove('dragover');
+        });
+        zone.addEventListener('drop', () => {
+          zone.classList.remove('dragover');
+          setProgress(mode, true);
         });
       }
 
@@ -1740,6 +2181,7 @@
           const res = await adapter.setWindowOptions(!state.onTop, null);
           state.onTop = Boolean(res.onTop);
           applyOptionsUI();
+          showToast(state.onTop ? '已置顶' : '取消置顶', 'info');
         } catch (err) {
           showToast('切换置顶失败：' + formatError(err), 'error');
         } finally {
@@ -1755,8 +2197,8 @@
           applyOptionsUI();
           showToast(
             state.autoOverwrite
-              ? '已开启：命中 AI 占位符回复时自动覆写剪贴板'
-              : '已关闭自动覆写（仍会在下方明文阅读区展示）',
+              ? '已开启自动覆写'
+              : '已关闭自动覆写',
             'info'
           );
         } catch (err) {
@@ -1771,11 +2213,12 @@
         try {
           const res = await adapter.maskClipboardText();
           if (res.empty) {
-            showToast('当前剪贴板无文字内容', 'info');
+            showToast('剪贴板无文本', 'info');
           } else if (res.written && res.maskedCount > 0) {
-            showToast(`已脱敏剪贴板文字 ${res.maskedCount} 处并写回`, 'success');
+            refreshVaultStats();
+            showToast(`剪贴板已脱敏 ${res.maskedCount} 处`, 'success');
           } else {
-            showToast('剪贴板文字未命中新增敏感信息', 'info');
+            showToast('未命中敏感信息', 'info');
           }
         } catch (err) {
           showToast('脱敏剪贴板失败：' + formatError(err), 'error');
@@ -1785,12 +2228,18 @@
       });
 
       btnListsToggle.addEventListener('click', () => {
-        const hidden = listsPanel.classList.toggle('hidden');
-        btnListsToggle.classList.toggle('active', !hidden);
+        const isClosed = listsBackdrop.classList.contains('hidden');
+        setListsDrawerOpen(isClosed);
       });
-      btnListsClose.addEventListener('click', () => {
-        listsPanel.classList.add('hidden');
-        btnListsToggle.classList.remove('active');
+      listsBackdrop.addEventListener('click', (e) => {
+        if (e.target === listsBackdrop) {
+          setListsDrawerOpen(false);
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !listsBackdrop.classList.contains('hidden')) {
+          setListsDrawerOpen(false);
+        }
       });
 
       blForm.addEventListener('submit', async (e) => {
@@ -1852,10 +2301,22 @@
         if (!state.plainText) return;
         try {
           const res = await adapter.copyPlainText(state.plainText);
-          showToast(res && res.ok ? '已复制明文到剪贴板' : '复制明文失败', res && res.ok ? 'success' : 'error');
+          if (res && res.ok) {
+            setButtonCopiedFeedback(btnCopyPlain, resetCopyPlainLabel);
+            showToast('已复制明文', 'success');
+          } else {
+            showToast('复制失败', 'error');
+          }
         } catch (err) {
           showToast('复制明文失败：' + formatError(err), 'error');
         }
+      });
+
+      btnClearPlain.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.plainText = '';
+        readerContent.replaceChildren();
+        setReaderState(false);
       });
 
       function toggleReader(e) {
@@ -1869,6 +2330,7 @@
       // ----- Startup -----
       async function init() {
         applyOptionsUI();
+        renderVaultStats();
         renderLists();
         renderMaskedFiles();
         renderRestoredFiles();
@@ -1885,6 +2347,7 @@
             state.blacklist = st.blacklist || [];
             state.vaultStats = st.vaultStats || { entries: 0, files: 0 };
             applyOptionsUI();
+            renderVaultStats();
             renderLists();
             renderMaskedFiles();
             renderRestoredFiles();
