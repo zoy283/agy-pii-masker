@@ -363,18 +363,64 @@ def _bind_drop_handlers(window: Any, bridge: DesktopBridge) -> None:
         pass
 
 
+def _get_windows_dpi_scale() -> float:
+    """获取 Windows 系统 DPI 缩放比例（失败时退回 1.0）。"""
+    if sys.platform != "win32":
+        return 1.0
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        dpi = 0
+        if hasattr(user32, "GetDpiForSystem"):
+            dpi = int(user32.GetDpiForSystem() or 0)
+        if dpi <= 0:
+            hdc = user32.GetDC(0)
+            if hdc:
+                try:
+                    dpi = int(ctypes.windll.gdi32.GetDeviceCaps(hdc, 88) or 0)
+                finally:
+                    user32.ReleaseDC(0, hdc)
+        scale = dpi / 96.0 if dpi > 0 else 1.0
+        return scale if scale >= 1.0 else 1.0
+    except Exception:
+        return 1.0
+
+
 def _compute_window_position(width: int, height: int) -> Tuple[Optional[int], Optional[int]]:
     try:
         import webview
 
         screens = getattr(webview, "screens", None) or []
         if screens:
-            primary = screens[0]
-            sw = int(getattr(primary, "width", 0) or 0)
-            sh = int(getattr(primary, "height", 0) or 0)
+            primary = next(
+                (
+                    s
+                    for s in screens
+                    if int(getattr(s, "x", 0) or 0) == 0 and int(getattr(s, "y", 0) or 0) == 0
+                ),
+                screens[0],
+            )
+            raw_x = int(getattr(primary, "x", 0) or 0)
+            raw_y = int(getattr(primary, "y", 0) or 0)
+            raw_w = int(getattr(primary, "width", 0) or 0)
+            raw_h = int(getattr(primary, "height", 0) or 0)
+            reported_scale = float(getattr(primary, "scale", 1.0) or 1.0)
+
+            sx, sy, sw, sh = raw_x, raw_y, raw_w, raw_h
+            if sys.platform == "win32":
+                dpi_scale = _get_windows_dpi_scale()
+                # pywebview WinForms backend enables SetProcessDPIAware so Screen.Bounds
+                # reports physical pixels with scale=1.0, while BrowserForm multiplies x/y by _scale.
+                if dpi_scale > 1.0 and reported_scale <= 1.01:
+                    sx = int(round(raw_x / dpi_scale))
+                    sy = int(round(raw_y / dpi_scale))
+                    sw = int(round(raw_w / dpi_scale))
+                    sh = int(round(raw_h / dpi_scale))
+
             if sw > width + 40 and sh > height + 40:
-                x = max(12, sw - width - 20)
-                y = max(24, (sh - height) // 3)
+                x = sx + max(12, sw - width - 20)
+                y = sy + max(24, (sh - height) // 3)
                 return x, y
     except Exception:
         pass

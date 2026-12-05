@@ -33,7 +33,7 @@ from desktop.clipboard import (
     ClipboardMonitor,
     copy_files_to_clipboard,
 )
-from desktop.main import DesktopBridge, open_external_url
+from desktop.main import DesktopBridge, _compute_window_position, open_external_url
 from desktop.service import (
     PrivacyService,
     load_desktop_state,
@@ -436,6 +436,29 @@ class TestDesktopV21(unittest.TestCase):
 
                 with patch.object(dsk_svc, "_default_desktop_data_dir", return_value=self.base / "standalone_data"):
                     self.assertEqual(resolve_desktop_data_dir(), self.base / "standalone_data")
+
+    # ------------------------------------------------------------------
+    # 9. Windows 高 DPI 窗口坐标计算（避免双重缩放导致窗口跑到屏幕外）
+    # ------------------------------------------------------------------
+    def test_9_window_position_high_dpi_scaling(self) -> None:
+        from types import SimpleNamespace
+        import webview
+
+        cases = [
+            # (raw_w, raw_h, reported_scale, dpi_scale, expected)
+            (2560, 1440, 1.0, 1.25, (1608, 130)),
+            (2560, 1440, 1.0, 1.0, (2120, 226)),
+            (1920, 1080, 1.0, 1.5, (None, None)),
+            (2048, 1152, 1.25, 1.25, (1608, 130)),
+        ]
+        for raw_w, raw_h, reported_scale, dpi_scale, expected in cases:
+            screen = SimpleNamespace(x=0, y=0, width=raw_w, height=raw_h, scale=reported_scale)
+            with (
+                patch.object(webview, "screens", [screen]),
+                patch("desktop.main.sys.platform", "win32"),
+                patch("desktop.main._get_windows_dpi_scale", return_value=dpi_scale),
+            ):
+                self.assertEqual(_compute_window_position(420, 760), expected)
 
 
 if __name__ == "__main__":
