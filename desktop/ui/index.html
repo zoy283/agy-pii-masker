@@ -1561,7 +1561,6 @@
               state.whitelist = res.whitelist || [];
               state.blacklist = res.blacklist || [];
               renderLists();
-              showToast(`已从${isBlacklist ? '黑名单' : '白名单'}移除：${word}`, 'info');
             } catch (err) {
               showToast('更新名单失败：' + formatError(err), 'error');
             } finally {
@@ -2373,7 +2372,6 @@
           state.blacklist = res.blacklist || [];
           blInput.value = '';
           renderLists();
-          showToast(`已加入黑名单：${word}`, 'success');
         } catch (err) {
           showToast('添加黑名单失败：' + formatError(err), 'error');
         }
@@ -2390,7 +2388,6 @@
           state.blacklist = res.blacklist || [];
           wlInput.value = '';
           renderLists();
-          showToast(`已加入白名单：${word}`, 'success');
         } catch (err) {
           showToast('添加白名单失败：' + formatError(err), 'error');
         }
