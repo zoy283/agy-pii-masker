@@ -9,7 +9,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from xml.etree import ElementTree as ET
 
 from ..engine import Masker
-from ..rules import is_token
+from ..rules import COMPOUND_SURNAMES, SURNAMES, is_token
+from ..segmenter import _AMBIGUOUS_COMMON_WORDS, DEFAULT_LEADING_STOP_WORDS
 from .common import (
     _GENERIC_AUTHORS,
     _PERSON_ATTRS,
@@ -438,6 +439,20 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
                                 col_type = col_types.get(cell.column)
                                 if col_type and _cell_fits(stripped, col_type):
                                     t = col_type
+                                elif (
+                                    col_type == "ORG"
+                                    and 2 <= len(stripped) <= 3
+                                    and _cell_fits(stripped, "NAME")
+                                    and all("\u4e00" <= ch <= "\u9fff" for ch in stripped)
+                                    and (
+                                        stripped[0] in SURNAMES
+                                        or (len(stripped) == 3 and stripped[:2] in COMPOUND_SURNAMES)
+                                    )
+                                    and not _is_labelish(stripped)
+                                    and stripped not in DEFAULT_LEADING_STOP_WORDS
+                                    and stripped not in _AMBIGUOUS_COMMON_WORDS
+                                ):
+                                    t = "NAME"
 
                             if t:
                                 if action == "scan":

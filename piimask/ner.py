@@ -22,7 +22,14 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .segmenter import is_common_non_name, is_word_aligned
+from .rules.personal import COMPOUND_SURNAMES, SURNAMES
+from .segmenter import (
+    _AMBIGUOUS_COMMON_WORDS,
+    DEFAULT_LEADING_STOP_WORDS,
+    is_common_non_name,
+    is_word_aligned,
+    pos_tokenize,
+)
 
 Span = Tuple[int, int, str]
 ScoredSpan = Tuple[int, int, str, float]
@@ -300,7 +307,9 @@ def _build_neutral_context(text: str) -> Tuple[str, List[int], List[int], frozen
     return "".join(chars), map_s, map_e, frozenset(protected)
 
 
-def _clean_entity_span(text: str, s: int, e: int, ent_type: str) -> Optional[Tuple[int, int, str]]:
+def _clean_entity_span(
+    text: str, s: int, e: int, ent_type: str, score: float = 0.0
+) -> Optional[Tuple[int, int, str]]:
     """清洗并校验 NER 产出的实体区间，剔除碎片噪音、不配对括号与泛称词。"""
     n = len(text)
     if s < 0 or e > n or s >= e:
@@ -379,11 +388,23 @@ def _clean_entity_span(text: str, s: int, e: int, ent_type: str) -> Optional[Tup
         return None
 
     if mapped_type == "NAME":
-        if is_common_non_name(val):
-            return None
         # 含数字的通常不是人名
         if any(ch.isdigit() for ch in val):
             return None
+        if is_common_non_name(val):
+            # 高置信度 NER 命中的 2~3 字纯中文姓氏开头人名，若被 jieba 拆成多段词性（如“郑/ns + 义美/nz”）
+            # 且不在停用/歧义词表中，放行以避免误杀；单 token 词典词（如“郑重”“黄金”）仍继续拦截。
+            is_high_conf_split_name = (
+                score >= 0.80
+                and 2 <= len(val) <= 3
+                and all("\u4e00" <= ch <= "\u9fff" for ch in val)
+                and (val[0] in SURNAMES or (len(val) == 3 and val[:2] in COMPOUND_SURNAMES))
+                and val not in DEFAULT_LEADING_STOP_WORDS
+                and val not in _AMBIGUOUS_COMMON_WORDS
+                and len(pos_tokenize(val)) >= 2
+            )
+            if not is_high_conf_split_name:
+                return None
     elif mapped_type in ("ORG", "TAXORG", "PLACE"):
         # 对长度<=3的纯中文非人名实体校验分词边界，防止切出“感器”“税务机”等碎片
         if len(val) <= 3 and all(_is_cjk_char(c) for c in val):
@@ -630,7 +651,7 @@ class NERDetector:
                 continue
             orig_s = map_s[cs]
             orig_e = map_e[ce - 1]
-            cleaned = _clean_entity_span(scan_src, orig_s, orig_e, ctype)
+            cleaned = _clean_entity_span(scan_src, orig_s, orig_e, ctype, score=cscore)
             if cleaned is None:
                 continue
             rs, re_, rtype = cleaned
@@ -705,7 +726,7 @@ class NERDetector:
                     break
                 ls, le, item = bounds[li]
                 if s >= ls and e <= le:
-                    cleaned = _clean_entity_span(item, s - ls, e - ls, t)
+                    cleaned = _clean_entity_span(item, s - ls, e - ls, t, score=sc)
                     if cleaned is not None:
                         cs, ce, ct = cleaned
                         out[item].append((cs, ce, ct, sc))

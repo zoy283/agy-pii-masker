@@ -254,6 +254,36 @@ class TestP1Fixes(unittest.TestCase):
         self.assertIn("[[NAME_1]]", turn_steps[0]["content"])
         self.assertLess(elapsed_ms, 500.0)
 
+    def test_xlsx_org_column_personal_name_fallback(self) -> None:
+        """收款单位等 ORG 列中混入 2~3 字姓氏开头的个人姓名时，不开 NER 也应降级为 NAME 脱敏。"""
+        src = self.base / "org_person.xlsx"
+        masked = self.base / "org_person_masked.xlsx"
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "明细"
+        ws.append(["序号", "内容摘要", "收款单位", "发票代码", "金额"])
+        ws.append([1, "代垫款", "杭州测试科技有限公司", "3300191130", 1000])
+        ws.append([2, "个人报销", "郑义美", "3300191131", 34065])
+        ws.append([3, "其他", "高明", "3300191132", 200])
+        ws.append([4, "空值", "无", "3300191133", 0])
+        ws.append([5, "标签", "合计", "3300191134", 35265])
+        wb.save(str(src))
+
+        vault = Vault()
+        masker = Masker(vault, use_ner=False, audit_ner=False, whitelist=set(), blacklist=set())
+        res = FileResult(str(src), str(masked), "xlsx", "mask")
+        process(str(src), str(masked), masker, "mask", res)
+
+        mwb = load_workbook(str(masked))
+        mws = mwb["明细"]
+        self.assertTrue(str(mws["C2"].value).startswith("[[ORG_"))
+        self.assertEqual(mws["C3"].value, "[[NAME_1]]")
+        self.assertEqual(mws["C4"].value, "高明")
+        self.assertEqual(mws["C5"].value, "无")
+        self.assertEqual(mws["C6"].value, "合计")
+        self.assertEqual(masker.restore_text(mws["C3"].value), "郑义美")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -190,6 +190,22 @@ class TestNER(unittest.TestCase):
             # 已被消费后再次调用审计应不再命中（无重复推理）
             self.assertEqual(masker.audit_ner_entities(res.text), [])
 
+    def test_high_conf_split_chinese_name_not_dropped(self):
+        """高置信度 NER 命中的姓氏开头 2~3 字中文人名，被 jieba 拆成多段非 nr 词性时应放行；单 token 词仍拦截。"""
+        vault = Vault()
+        masker = Masker(vault, use_ner=True, whitelist=set(), blacklist=set())
+        res = masker.mask_text("郑义美")
+        self.assertEqual(res.text, "[[NAME_1]]")
+        self.assertEqual(masker.restore_text(res.text), "郑义美")
+
+        from piimask.ner import _clean_entity_span
+
+        self.assertEqual(_clean_entity_span("郑义美", 0, 3, "NAME", score=0.82), (0, 3, "NAME"))
+        self.assertIsNone(_clean_entity_span("郑义美", 0, 3, "NAME", score=0.70))
+        self.assertIsNone(_clean_entity_span("郑重", 0, 2, "NAME", score=0.95))
+        self.assertIsNone(_clean_entity_span("黄金", 0, 2, "NAME", score=0.95))
+        self.assertIsNone(_clean_entity_span("高明", 0, 2, "NAME", score=0.95))
+
 
 if __name__ == "__main__":
     unittest.main()
