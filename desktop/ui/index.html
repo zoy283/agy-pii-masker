@@ -129,6 +129,12 @@
       padding: 0;
     }
 
+    button:focus-visible,
+    .dropzone:focus-visible {
+      outline: 2px solid var(--border-info);
+      outline-offset: 1px;
+    }
+
     html, body {
       height: 100%;
     }
@@ -483,7 +489,7 @@
     .section-actions {
       display: flex;
       align-items: center;
-      gap: 2px;
+      gap: 5px;
     }
 
     .btn-ghost {
@@ -511,6 +517,30 @@
     .btn-ghost:hover {
       color: var(--text-primary);
       background: var(--bg-hover);
+    }
+
+    .btn-ghost.danger:hover {
+      color: var(--text-danger);
+    }
+
+    .btn-ghost.copied,
+    .btn-ghost.copied:hover {
+      color: var(--text-success);
+      background: var(--bg-success);
+    }
+
+    .section-actions .btn-ghost.icon-only,
+    .file-footer .btn-ghost.icon-only {
+      width: 24px;
+      height: 24px;
+    }
+
+    .btn-ghost svg {
+      transition: transform 0.16s ease;
+    }
+
+    .btn-ghost.rotated svg {
+      transform: rotate(180deg);
     }
 
     .file-list {
@@ -657,12 +687,6 @@
       border-color: var(--border-info);
       color: var(--text-info);
       background: var(--bg-surface);
-    }
-
-    .btn-chip.copied {
-      border-color: var(--border-success);
-      background: var(--bg-success);
-      color: var(--text-success);
     }
 
     .btn-chip.accent {
@@ -1084,7 +1108,7 @@
     </div>
 
     <div class="top-actions">
-      <button id="btnMaskClipboard" class="btn-top" type="button" title="将当前剪贴板中的文本就地脱敏并写回剪贴板">
+      <button id="btnMaskClipboard" class="btn-top" type="button" title="将当前剪贴板中的文本脱敏并写回剪贴板">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="9" y="2" width="6" height="4" rx="1"/>
           <path d="M9 4H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/>
@@ -1098,7 +1122,7 @@
         <span>覆写</span>
       </button>
 
-      <button id="btnListsToggle" class="btn-top" type="button" title="管理全局黑名单（强制脱敏）与白名单（永不脱敏）" aria-label="黑白名单">
+      <button id="btnListsToggle" class="btn-top" type="button" title="管理全局黑白名单" aria-label="黑白名单">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <line x1="4" y1="6" x2="20" y2="6"/>
           <line x1="4" y1="12" x2="20" y2="12"/>
@@ -1107,7 +1131,7 @@
         <span id="listsTotalBadge" class="count-pill hidden">0</span>
       </button>
 
-      <button id="btnOnTop" class="btn-top icon-only active" type="button" title="窗口始终置顶中（点击取消置顶）" aria-label="窗口置顶">
+      <button id="btnOnTop" class="btn-top icon-only active" type="button" title="窗口置顶" aria-label="窗口置顶">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 17v5"/>
           <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>
@@ -1163,12 +1187,20 @@
           <span id="maskedCount" class="section-count">0</span>
         </div>
         <div class="section-actions">
+          <button id="btnClearMasked" class="btn-ghost icon-only danger hidden" type="button" title="清空列表" aria-label="清空列表">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="3 6 5 6 21 6"/>
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+              <path d="M10 11v6"/>
+              <path d="M14 11v6"/>
+              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+            </svg>
+          </button>
           <button id="btnOpenMaskedDir" class="btn-ghost icon-only" type="button" title="打开脱敏目录" aria-label="打开脱敏目录">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
             </svg>
           </button>
-          <button id="btnClearMasked" class="btn-ghost hidden" type="button">清空</button>
         </div>
       </div>
       <div id="maskedList" class="file-list"></div>
@@ -1181,12 +1213,20 @@
           <span id="restoredCount" class="section-count">0</span>
         </div>
         <div class="section-actions">
+          <button id="btnClearRestored" class="btn-ghost icon-only danger hidden" type="button" title="清空列表" aria-label="清空列表">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="3 6 5 6 21 6"/>
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+              <path d="M10 11v6"/>
+              <path d="M14 11v6"/>
+              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+            </svg>
+          </button>
           <button id="btnOpenRestoredDir" class="btn-ghost icon-only" type="button" title="打开还原目录" aria-label="打开还原目录">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
             </svg>
           </button>
-          <button id="btnClearRestored" class="btn-ghost hidden" type="button">清空</button>
         </div>
       </div>
       <div id="restoredList" class="file-list"></div>
@@ -1233,9 +1273,21 @@
         <span id="readerSummary">明文阅读区</span>
       </div>
       <div class="reader-actions">
-        <button id="btnCopyPlain" class="btn-chip hidden" type="button">复制</button>
-        <button id="btnClearPlain" class="btn-ghost hidden" type="button">清空</button>
-        <button id="btnToggleReader" class="btn-ghost hidden" type="button">展开</button>
+        <button id="btnCopyPlain" class="btn-ghost icon-only hidden" type="button" title="复制明文" aria-label="复制明文"></button>
+        <button id="btnClearPlain" class="btn-ghost icon-only danger hidden" type="button" title="清空明文" aria-label="清空明文">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="3 6 5 6 21 6"/>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+            <path d="M10 11v6"/>
+            <path d="M14 11v6"/>
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+          </svg>
+        </button>
+        <button id="btnToggleReader" class="btn-ghost icon-only hidden" type="button" title="展开" aria-label="展开">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="18 15 12 9 6 15"/>
+          </svg>
+        </button>
       </div>
     </div>
     <div id="readerBody" class="reader-body hidden">
@@ -1385,6 +1437,9 @@
         { tag: 'line', attrs: { x1: 12, y1: 9, x2: 12, y2: 13 } },
         { tag: 'line', attrs: { x1: 12, y1: 17, x2: 12.01, y2: 17 } },
       ];
+      const ICON_CHEVRON_UP = [
+        { tag: 'polyline', attrs: { points: '18 15 12 9 6 15' } },
+      ];
 
       let toastTimer = null;
       function showToast(msg, variant) {
@@ -1448,7 +1503,7 @@
       function applyOptionsUI() {
         const onTop = Boolean(state.onTop);
         btnOnTop.classList.toggle('active', onTop);
-        btnOnTop.title = onTop ? '窗口始终置顶中（点击取消置顶）' : '窗口未置顶（点击开启置顶）';
+        btnOnTop.title = onTop ? '窗口置顶中' : '窗口未置顶';
         btnOnTop.setAttribute('aria-pressed', String(onTop));
 
         const auto = Boolean(state.autoOverwrite);
@@ -1463,7 +1518,7 @@
         if (!btn) return;
         clearTimeout(btn._copyTimer);
         btn.classList.add('copied');
-        btn.replaceChildren(createSvgIcon(ICON_CHECK, 11), document.createTextNode('已复制'));
+        btn.replaceChildren(createSvgIcon(ICON_CHECK, 13));
         btn._copyTimer = setTimeout(() => {
           btn.classList.remove('copied');
           restoreFactory();
@@ -1529,11 +1584,12 @@
         actions.className = 'item-actions';
 
         const copyBtn = document.createElement('button');
-        copyBtn.className = 'btn-chip';
+        copyBtn.className = 'btn-ghost icon-only';
         copyBtn.type = 'button';
-        copyBtn.title = '复制脱敏/还原后的文件到剪贴板';
+        copyBtn.title = '复制文件';
+        copyBtn.setAttribute('aria-label', '复制文件');
         const resetCopyLabel = () => {
-          copyBtn.replaceChildren(createSvgIcon(ICON_COPY, 11), document.createTextNode('复制'));
+          copyBtn.replaceChildren(createSvgIcon(ICON_COPY, 13));
         };
         resetCopyLabel();
 
@@ -1555,10 +1611,11 @@
         });
 
         const revealBtn = document.createElement('button');
-        revealBtn.className = 'btn-chip';
+        revealBtn.className = 'btn-ghost icon-only';
         revealBtn.type = 'button';
-        revealBtn.title = '在系统文件管理器中定位该文件';
-        revealBtn.append(createSvgIcon(ICON_FOLDER, 11), document.createTextNode('目录'));
+        revealBtn.title = '定位文件';
+        revealBtn.setAttribute('aria-label', '定位文件');
+        revealBtn.appendChild(createSvgIcon(ICON_FOLDER, 13));
         revealBtn.addEventListener('click', async () => {
           revealBtn.disabled = true;
           try {
@@ -1711,10 +1768,11 @@
             });
 
             const toggleBtn = document.createElement('button');
-            toggleBtn.className = 'btn-ghost';
+            toggleBtn.className = 'btn-ghost icon-only';
             toggleBtn.type = 'button';
-            toggleBtn.textContent = '▾';
-            toggleBtn.title = '展开/收起疑似项';
+            toggleBtn.title = '收起';
+            toggleBtn.setAttribute('aria-label', '收起');
+            toggleBtn.appendChild(createSvgIcon(ICON_CHEVRON_UP, 13));
 
             bulk.append(maskAllBtn, ignoreAllBtn, toggleBtn);
             head.append(title, bulk);
@@ -1724,7 +1782,10 @@
 
             const toggleCollapse = () => {
               const hidden = alertList.classList.toggle('hidden');
-              toggleBtn.textContent = hidden ? '▸' : '▾';
+              toggleBtn.classList.toggle('rotated', hidden);
+              const label = hidden ? '展开' : '收起';
+              toggleBtn.title = label;
+              toggleBtn.setAttribute('aria-label', label);
             };
             head.addEventListener('click', toggleCollapse);
 
@@ -1784,7 +1845,7 @@
                 );
               });
 
-              aBtns.append(btnIgnore, btnWl, btnMask);
+              aBtns.append(btnMask, btnIgnore, btnWl);
               aRow.append(aInfo, aBtns);
               alertList.appendChild(aRow);
             });
@@ -2041,7 +2102,7 @@
       );
 
       function resetCopyPlainLabel() {
-        btnCopyPlain.replaceChildren(createSvgIcon(ICON_COPY, 11), document.createTextNode('复制'));
+        btnCopyPlain.replaceChildren(createSvgIcon(ICON_COPY, 13));
       }
       resetCopyPlainLabel();
 
@@ -2053,7 +2114,10 @@
         btnClearPlain.classList.toggle('hidden', !hasText);
         btnToggleReader.classList.toggle('hidden', !hasText);
         readerBody.classList.toggle('hidden', !state.readerExpanded);
-        btnToggleReader.textContent = state.readerExpanded ? '收起' : '展开';
+        btnToggleReader.classList.toggle('rotated', state.readerExpanded);
+        const toggleLabel = state.readerExpanded ? '收起' : '展开';
+        btnToggleReader.title = toggleLabel;
+        btnToggleReader.setAttribute('aria-label', toggleLabel);
         if (summaryText) {
           readerSummary.textContent = summaryText;
         } else if (!hasText) {
