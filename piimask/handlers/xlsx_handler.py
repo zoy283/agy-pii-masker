@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 import zipfile
 from typing import Dict, List, Optional, Sequence, Tuple
 from xml.etree import ElementTree as ET
+from xml.sax.saxutils import escape as _xml_escape, unescape as _xml_unescape
 
 from ..engine import Masker
 from ..rules import COMPOUND_SURNAMES, SURNAMES, is_token
 from ..segmenter import _AMBIGUOUS_COMMON_WORDS, DEFAULT_LEADING_STOP_WORDS
+from ..vault import atomic_replace
 from .common import (
     _GENERIC_AUTHORS,
     _PERSON_ATTRS,
@@ -34,6 +37,8 @@ _SAFE_UNQUOTED_SHEET_RE = re.compile(r"^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-
 _CELL_REF_LIKE_RE = re.compile(r"^(?:[A-Za-z]{1,3}\d+|[Rr]\d*[Cc]\d*)$")
 _FORMULA_STR_LITERAL_PAT = r'"(?:""|[^"])*"'
 _FORMULA_QUOTED_SHEET_PAT = r"'(?P<q>(?:''|[^'])+)'!"
+_EXTERNAL_LINK_XML_RE = re.compile(r"xl/externalLinks/externalLink\d+\.xml", re.I)
+_EXT_LINK_V_RE = re.compile(r"(<v(?:\s[^>]*)?>)([^<]+)(</v>)")
 
 
 def _flush_whitelisted(masker: Masker, res: FileResult) -> None:
@@ -341,6 +346,74 @@ def _audit_formula_literals(formula_cells: Sequence[str], masker: Masker) -> int
     return hits
 
 
+def _process_xlsx_external_links(xlsx_path: str, masker: Masker, action: str, res: FileResult) -> None:
+    """扫描、脱敏或还原 xl/externalLinks/externalLink*.xml 中的跨工作簿缓存值。"""
+    try:
+        with zipfile.ZipFile(xlsx_path, "r") as zf:
+            link_names = [n for n in zf.namelist() if _EXTERNAL_LINK_XML_RE.fullmatch(n)]
+            if not link_names:
+                return
+            updates: Dict[str, bytes] = {}
+            for name in link_names:
+                raw_bytes = zf.read(name)
+                try:
+                    xml_text = raw_bytes.decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+
+                def _sub_v(m: re.Match[str]) -> str:
+                    raw = _xml_unescape(m.group(2))
+                    stripped = raw.strip()
+                    if not stripped or re.fullmatch(r"[\d.,\-+\s]{1,6}", stripped):
+                        return m.group(0)
+                    if action == "scan":
+                        if not is_token(stripped):
+                            _scan_text(raw, masker, res)
+                        return m.group(0)
+                    if action == "mask":
+                        if is_token(stripped):
+                            return m.group(0)
+                        masked = masker.mask_text(raw, res.stats).text
+                        _flush_whitelisted(masker, res)
+                        if masked != raw:
+                            _audit(masked, masker, res)
+                            return m.group(1) + _xml_escape(masked) + m.group(3)
+                        return m.group(0)
+                    if masker.needs_restore(raw):
+                        restored = masker.restore_text(raw)
+                        if restored != raw:
+                            return m.group(1) + _xml_escape(restored) + m.group(3)
+                    return m.group(0)
+
+                new_text = _EXT_LINK_V_RE.sub(_sub_v, xml_text)
+                if action in ("mask", "restore") and new_text != xml_text:
+                    updates[name] = new_text.encode("utf-8")
+    except Exception:
+        return
+
+    if action not in ("mask", "restore") or not updates:
+        return
+
+    parent_dir = os.path.dirname(os.path.abspath(xlsx_path))
+    fd, tmp_path = tempfile.mkstemp(dir=parent_dir, suffix=".xlsx.tmp")
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(xlsx_path, "r") as zin, zipfile.ZipFile(
+            tmp_path, "w", compression=zipfile.ZIP_DEFLATED
+        ) as zout:
+            for item in zin.infolist():
+                data = updates[item.filename] if item.filename in updates else zin.read(item.filename)
+                zout.writestr(item, data)
+        atomic_replace(tmp_path, xlsx_path, retries=20, delay=0.05)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
 def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResult) -> None:
     from contextlib import nullcontext
     from openpyxl import load_workbook
@@ -430,12 +503,13 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
                             if as_text is None:
                                 continue
                             stripped = as_text.strip()
-                            if is_token(stripped) or masker.has_tokens(stripped):
+                            if is_token(stripped):
                                 continue
 
-                            planned = plan.get((cell.row, cell.column))
+                            has_tok = masker.has_tokens(stripped)
+                            planned = None if has_tok else plan.get((cell.row, cell.column))
                             t = planned
-                            if t is None and data_start and cell.row >= data_start and not _label_type(stripped):
+                            if t is None and not has_tok and data_start and cell.row >= data_start and not _label_type(stripped):
                                 col_type = col_types.get(cell.column)
                                 if col_type and _cell_fits(stripped, col_type):
                                     t = col_type
@@ -537,6 +611,7 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
 
     if action == "scan":
         wb.close()
+        _process_xlsx_external_links(src, masker, "scan", res)
         return
     try:
         wb.calculation.fullCalcOnLoad = True
@@ -544,6 +619,8 @@ def process_xlsx(src: str, dst: str, masker: Masker, action: str, res: FileResul
         pass
     os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
     wb.save(dst)
+    wb.close()
+    _process_xlsx_external_links(dst, masker, action, res)
 
 
 def extract_xlsx_text(path: str) -> str:
@@ -580,6 +657,15 @@ def extract_xlsx_text(path: str) -> str:
                                 joined = "".join(c_parts)
                                 if joined:
                                     chunks.append(joined)
+                    except Exception:
+                        pass
+                elif _EXTERNAL_LINK_XML_RE.fullmatch(name):
+                    try:
+                        xml_text = zf.read(name).decode("utf-8")
+                        for m in _EXT_LINK_V_RE.finditer(xml_text):
+                            val = _xml_unescape(m.group(2))
+                            if val.strip():
+                                chunks.append(val)
                     except Exception:
                         pass
                 elif re.fullmatch(r"xl/worksheets/sheet\d+\.xml", low):

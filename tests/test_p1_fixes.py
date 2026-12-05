@@ -349,6 +349,151 @@ class TestP1Fixes(unittest.TestCase):
         self.assertNotIn("绝密X", res_bad.text)
         self.assertNotIn("13911112222", res_bad.text)
 
+    def test_xlsx_partial_token_cell_remasking(self) -> None:
+        """含局部占位符的混合单元格（如 项目编码：Z... 项目名称：[[PROJECT_1]]）应继续走自由文本脱敏。"""
+        src = self.base / "partial_tok.xlsx"
+        masked = self.base / "partial_tok_masked.xlsx"
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "底稿"
+        ws["A1"] = "底稿"
+        ws["A2"] = "项目编码：Z33068320220023          项目名称：[[PROJECT_1]]          金额单位:人民币元"
+        ws.append(["序号", "收款单位", "发票代码"])
+        ws.append([1, "[[ORG_1]]", "3300191130"])
+        wb.save(str(src))
+
+        masker = Masker(
+            Vault(),
+            use_ner=False,
+            audit_ner=False,
+            whitelist=set(),
+            blacklist={"/(?<![A-Za-z0-9])Z\\d{6}(?:19|20)\\d{6}(?![A-Za-z0-9])/i"},
+        )
+        res = FileResult(str(src), str(masked), "xlsx", "mask")
+        process(str(src), str(masked), masker, "mask", res)
+
+        mwb = load_workbook(str(masked))
+        mws = mwb["底稿"]
+        a2_val = str(mws["A2"].value)
+        self.assertNotIn("Z33068320220023", a2_val)
+        self.assertIn("[[CUSTOM_1]]", a2_val)
+        self.assertIn("[[PROJECT_1]]", a2_val)
+        self.assertEqual(mws["B4"].value, "[[ORG_1]]")
+
+    def test_xlsx_external_links_mask_restore_and_extract(self) -> None:
+        """xl/externalLinks/externalLink*.xml 中的缓存值应支持脱敏、还原与文本提取，并保留原命名空间。"""
+        import zipfile
+
+        src = self.base / "extlink.xlsx"
+        masked = self.base / "extlink_masked.xlsx"
+        restored = self.base / "extlink_restored.xlsx"
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "底稿"
+        ws["A1"] = "外链测试"
+        wb.save(str(src))
+        wb.close()
+
+        ext_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+            'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x14">'
+            '<externalBook r:id="rId1">'
+            '<sheetNames><sheetName val="T20000审核结论表"/></sheetNames>'
+            '<sheetDataSet><sheetData sheetId="0"><row r="5">'
+            '<cell r="B5" t="str"><v>[[PROJECT_1]]</v></cell>'
+            '<cell r="H5" t="str"><v>Z33068320220023</v></cell>'
+            '</row></sheetData></sheetDataSet>'
+            '</externalBook></externalLink>'
+        )
+        ext_rels_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath" '
+            'Target="source.xlsx" TargetMode="External"/></Relationships>'
+        )
+        tmp_zip = self.base / "extlink_tmp.xlsx"
+        with zipfile.ZipFile(str(src), "r") as zin, zipfile.ZipFile(
+            str(tmp_zip), "w", compression=zipfile.ZIP_DEFLATED
+        ) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename == "[Content_Types].xml":
+                    ct = data.decode("utf-8").replace(
+                        "</Types>",
+                        '<Override PartName="/xl/externalLinks/externalLink1.xml" '
+                        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/></Types>',
+                    )
+                    data = ct.encode("utf-8")
+                elif item.filename == "xl/_rels/workbook.xml.rels":
+                    rels = data.decode("utf-8").replace(
+                        "</Relationships>",
+                        '<Relationship Id="rId99" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink" '
+                        'Target="externalLinks/externalLink1.xml"/></Relationships>',
+                    )
+                    data = rels.encode("utf-8")
+                elif item.filename == "xl/workbook.xml":
+                    wb_xml = data.decode("utf-8").replace(
+                        "</sheets>",
+                        '</sheets><externalReferences><externalReference '
+                        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+                        'r:id="rId99"/></externalReferences>',
+                    )
+                    data = wb_xml.encode("utf-8")
+                zout.writestr(item, data)
+            zout.writestr("xl/externalLinks/externalLink1.xml", ext_xml.encode("utf-8"))
+            zout.writestr("xl/externalLinks/_rels/externalLink1.xml.rels", ext_rels_xml.encode("utf-8"))
+        os.replace(tmp_zip, src)
+
+        self.assertIn("Z33068320220023", extract_all_text(str(src)))
+
+        masker = Masker(
+            Vault(),
+            use_ner=False,
+            audit_ner=False,
+            whitelist=set(),
+            blacklist={"/(?<![A-Za-z0-9])Z\\d{6}(?:19|20)\\d{6}(?![A-Za-z0-9])/i"},
+        )
+        res_m = FileResult(str(src), str(masked), "xlsx", "mask")
+        process(str(src), str(masked), masker, "mask", res_m)
+
+        with zipfile.ZipFile(str(masked), "r") as zf:
+            masked_ext = zf.read("xl/externalLinks/externalLink1.xml").decode("utf-8")
+        self.assertNotIn("Z33068320220023", masked_ext)
+        self.assertIn("<v>[[CUSTOM_1]]</v>", masked_ext)
+        self.assertIn("<v>[[PROJECT_1]]</v>", masked_ext)
+
+        # 验证 _process_xlsx_external_links 原样保留外链 XML 中的命名空间属性
+        from piimask.handlers.xlsx_handler import _process_xlsx_external_links
+
+        raw_only = self.base / "extlink_raw_ns.xlsx"
+        with zipfile.ZipFile(str(raw_only), "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            zout.writestr("xl/externalLinks/externalLink1.xml", ext_xml.encode("utf-8"))
+        _process_xlsx_external_links(
+            str(raw_only),
+            Masker(Vault(), use_ner=False, audit_ner=False, whitelist=set(), blacklist={"Z33068320220023"}),
+            "mask",
+            FileResult(str(raw_only), str(raw_only), "xlsx", "mask"),
+        )
+        with zipfile.ZipFile(str(raw_only), "r") as zf:
+            raw_masked_ext = zf.read("xl/externalLinks/externalLink1.xml").decode("utf-8")
+        self.assertIn('mc:Ignorable="x14"', raw_masked_ext)
+        self.assertIn("<v>[[CUSTOM_1]]</v>", raw_masked_ext)
+
+        # 确保重写后的 xlsx 仍可被 openpyxl 正常加载
+        check_wb = load_workbook(str(masked))
+        check_wb.close()
+
+        res_r = FileResult(str(masked), str(restored), "xlsx", "restore")
+        process(str(masked), str(restored), masker, "restore", res_r)
+        with zipfile.ZipFile(str(restored), "r") as zf:
+            restored_ext = zf.read("xl/externalLinks/externalLink1.xml").decode("utf-8")
+        self.assertIn("<v>Z33068320220023</v>", restored_ext)
+        self.assertIn("<v>[[PROJECT_1]]</v>", restored_ext)
+
 
 if __name__ == "__main__":
     unittest.main()
