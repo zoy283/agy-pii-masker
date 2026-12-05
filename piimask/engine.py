@@ -11,6 +11,7 @@ from . import places, rules
 from .rules import Span, priority_of
 from .segmenter import is_common_non_name, is_word_aligned, pos_tokenize
 from .vault import Vault
+from .wordlist import load_whitelist, split_wordlist_entries
 
 # 占位符匹配：宽容对待模型可能造成的“变形”（多空格、全角括号、单层方括号、转义反斜杠）
 _OPEN2 = r"(?:\\?\[\s*\\?\[|【|〔|［\s*［)"
@@ -166,6 +167,36 @@ def _find_literal_bucket(
         return []
     index = _build_literal_index(term_to_type)
     return _scan_literal_index(text, index, term_to_type, require_word_boundary=require_word_boundary)
+
+
+def _scan_regex_list(
+    text: str,
+    regexes: Sequence[re.Pattern[str]],
+    ent_type: str = "CUSTOM",
+) -> List[Span]:
+    """使用正则列表扫描文本，自动避开文本中已有的占位符区间。"""
+    if not text or not regexes:
+        return []
+    n = len(text)
+    if "[[" not in text and "[" not in text and "【" not in text and "〔" not in text and "［" not in text:
+        protected = None
+    else:
+        protected = bytearray(n)
+        for m in iter_tokens(text):
+            s, e = m.span()
+            if 0 <= s < e <= n:
+                protected[s:e] = b"\x01" * (e - s)
+
+    out: List[Span] = []
+    for rx in regexes:
+        for m in rx.finditer(text):
+            s, e = m.span()
+            if s >= e:
+                continue
+            if protected is not None and protected.find(1, s, e) != -1:
+                continue
+            out.append((s, e, ent_type))
+    return out
 
 
 _CJK_SPACE_GAP_RE = re.compile(rf"[{rules.CJK}][ \t\u3000\u00a0]+[{rules.CJK}]")
@@ -534,7 +565,6 @@ class Masker:
             self.whitelist = {str(w).strip() for w in whitelist if str(w).strip()}
         else:
             try:
-                from .wordlist import load_whitelist
                 self.whitelist = load_whitelist()
             except Exception:
                 self.whitelist = set()
@@ -543,6 +573,8 @@ class Masker:
             if blacklist is not None
             else set()
         )
+        self._wl_literals, self._wl_regexes = split_wordlist_entries(self.whitelist)
+        self._bl_literals, self._bl_regexes = split_wordlist_entries(self.blacklist)
         self.use_vault_terms: bool = bool(use_vault_terms)
         self._in_document_scope: bool = False
         self._doc_terms: Dict[str, str] = {}
@@ -558,11 +590,17 @@ class Masker:
         self._vterm_index_cache: _LiteralIndex = {}
         self._vexact_cache_len: int = -1
         self._vexact_map_cache: Dict[str, str] = {}
-        self._bl_map: Dict[str, str] = {w: "CUSTOM" for w in self.blacklist}
+        self._bl_map: Dict[str, str] = {w: "CUSTOM" for w in self._bl_literals}
         self._bl_index: _LiteralIndex = _build_literal_index(self._bl_map) if self._bl_map else {}
         self._ner_batch_cache: Optional[Dict[str, List[Tuple[int, int, str, float]]]] = None
         self.whitelisted_hits: List[Tuple[str, str]] = []
         self.restore_stats = {"restored": 0, "missing": 0, "missing_tokens": []}
+
+    def _is_blacklisted(self, val: str) -> bool:
+        return bool(val) and (val in self._bl_literals or any(rx.search(val) for rx in self._bl_regexes))
+
+    def _is_whitelisted(self, val: str) -> bool:
+        return bool(val) and (val in self._wl_literals or any(rx.search(val) for rx in self._wl_regexes))
 
     def reset_restore_stats(self) -> None:
         self.restore_stats = {"restored": 0, "missing": 0, "missing_tokens": []}
@@ -583,9 +621,9 @@ class Masker:
             ent_type = str(entry.get("type") or "").strip().upper()
             if not ent_type or len(val) < 2 or rules.is_token(val):
                 continue
-            if val in self.blacklist:
+            if self._is_blacklisted(val):
                 continue
-            if val in self.whitelist:
+            if self._is_whitelisted(val):
                 continue
             # 仅高专指度词条参与跨句字面回灌，杜绝短姓名/短地名把普通词汇切碎或跨句污染
             if ent_type in _VAULT_ALWAYS_TYPES:
@@ -610,8 +648,8 @@ class Masker:
                 for a_val, a_type in auto_aliases:
                     if (
                         len(a_val) >= 4
-                        and a_val not in self.blacklist
-                        and a_val not in self.whitelist
+                        and not self._is_blacklisted(a_val)
+                        and not self._is_whitelisted(a_val)
                         and not rules.is_token(a_val)
                     ):
                         term_map.setdefault(a_val, a_type)
@@ -627,7 +665,7 @@ class Masker:
             ent_type = str(entry.get("type") or "").strip().upper()
             if len(val) < 3 or ent_type not in _HIGH_SPEC_ALIGN_TYPES or rules.is_token(val):
                 continue
-            if val in self.blacklist or val in self.whitelist:
+            if self._is_blacklisted(val) or self._is_whitelisted(val):
                 continue
             out.setdefault(val, ent_type)
         return out
@@ -697,14 +735,14 @@ class Masker:
         t = str(ent_type or "").strip().upper()
         if len(val) < 3 or not t or rules.is_token(val) or self.has_tokens(val):
             return
-        if val in self.blacklist or val in self.whitelist:
+        if self._is_blacklisted(val) or self._is_whitelisted(val):
             return
         if val in rules.ORG_GENERIC_EXACT:
             return
         if t == "PROJECT":
             if val.endswith(("项目", "工程")) and len(val) >= 5:
                 core = val[:-2].strip()
-                if len(core) >= 3 and core not in self.blacklist and core not in self.whitelist:
+                if len(core) >= 3 and not self._is_blacklisted(core) and not self._is_whitelisted(core):
                     if self._doc_terms.get(core) != "PROJECT":
                         self._doc_terms[core] = "PROJECT"
                         self._doc_terms_ver += 1
@@ -721,8 +759,8 @@ class Masker:
             for a_val, a_type in auto_aliases:
                 if (
                     len(a_val) >= 4
-                    and a_val not in self.blacklist
-                    and a_val not in self.whitelist
+                    and not self._is_blacklisted(a_val)
+                    and not self._is_whitelisted(a_val)
                     and not rules.is_token(a_val)
                     and a_val not in self._doc_terms
                 ):
@@ -731,8 +769,8 @@ class Masker:
             for r_val, r_type in review_aliases:
                 if (
                     len(r_val) >= 2
-                    and r_val not in self.blacklist
-                    and r_val not in self.whitelist
+                    and not self._is_blacklisted(r_val)
+                    and not self._is_whitelisted(r_val)
                     and not rules.is_token(r_val)
                     and r_val not in self._doc_terms
                     and r_val not in self._doc_review_terms
@@ -852,7 +890,7 @@ class Masker:
         for s, e, t in rule_spans:
             if t == "PROJECT":
                 pval = text[s:e].strip()
-                if len(pval) >= 3 and pval not in self.blacklist and pval not in self.whitelist and pval not in self._doc_terms:
+                if len(pval) >= 3 and not self._is_blacklisted(pval) and not self._is_whitelisted(pval) and pval not in self._doc_terms:
                     extra_proj_terms[pval] = "PROJECT"
 
         if self._doc_terms or extra_proj_terms:
@@ -887,6 +925,8 @@ class Masker:
             spans.extend(_scan_literal_index(text, self._bl_index, self._bl_map, require_word_boundary=False))
             if compact_pair is not None:
                 spans.extend(_scan_spaced(self._bl_index, self._bl_map, require_wb=False))
+        if self._bl_regexes:
+            spans.extend(_scan_regex_list(text, self._bl_regexes, "CUSTOM"))
 
         if self.use_vault_terms:
             v_map, v_index = self._vault_term_map_and_index()
@@ -909,11 +949,11 @@ class Masker:
         spans = [s for s in spans if not rules.is_token(text[s[0]:s[1]])]
 
         # 白名单过滤（黑名单优先级高于白名单）：如果片段匹配白名单且不在黑名单中，放行并记录
-        if self.whitelist:
+        if self._wl_literals or self._wl_regexes:
             kept_spans: List[Span] = []
             for s in spans:
                 val = text[s[0]:s[1]].strip()
-                if val in self.whitelist and val not in self.blacklist:
+                if self._is_whitelisted(val) and not self._is_blacklisted(val):
                     self.whitelisted_hits.append((s[2], val))
                 else:
                     kept_spans.append(s)
@@ -930,9 +970,9 @@ class Masker:
                 val = text[s:e].strip()
                 if len(val) < 2 or rules.is_token(val):
                     continue
-                if self.blacklist and val in self.blacklist:
+                if self._is_blacklisted(val):
                     continue
-                if self.whitelist and val in self.whitelist:
+                if self._is_whitelisted(val):
                     continue
                 if self.enabled is not None and t not in self.enabled:
                     continue
@@ -955,12 +995,12 @@ class Masker:
         value = text.strip()
         if not value or rules.is_token(value):
             return MaskResult(text=text)
-        if self.whitelist and value in self.whitelist and value not in self.blacklist:
+        if self._is_whitelisted(value) and not self._is_blacklisted(value):
             self.whitelisted_hits.append((type_, value))
             return MaskResult(text=text)
 
         effective_type = type_
-        if self.blacklist and value in self.blacklist:
+        if self._is_blacklisted(value):
             effective_type = "CUSTOM"
         elif self.use_vault_terms:
             v_map, _ = self._vault_term_map_and_index()
@@ -1127,9 +1167,9 @@ class Masker:
             val = scan_text[s:e].strip()
             if len(val) < 2 or rules.is_token(val):
                 continue
-            if self.blacklist and val in self.blacklist:
+            if self._is_blacklisted(val):
                 continue
-            if self.whitelist and val in self.whitelist:
+            if self._is_whitelisted(val):
                 continue
             if self.enabled is not None and t not in self.enabled:
                 continue
@@ -1167,9 +1207,9 @@ class Masker:
                 val_clean = val.strip()
                 if len(val_clean) < 2 or rules.is_token(val_clean):
                     continue
-                if self.blacklist and val_clean in self.blacklist:
+                if self._is_blacklisted(val_clean):
                     continue
-                if self.whitelist and val_clean in self.whitelist:
+                if self._is_whitelisted(val_clean):
                     continue
                 if self.enabled is not None and t not in self.enabled:
                     continue
@@ -1186,9 +1226,9 @@ class Masker:
                     for s, e, t in spans:
                         val = scan_text[s:e].strip()
                         if not rules.is_token(val) and len(val) >= 2:
-                            if self.blacklist and val in self.blacklist:
+                            if self._is_blacklisted(val):
                                 continue
-                            if self.whitelist and val in self.whitelist:
+                            if self._is_whitelisted(val):
                                 continue
                             if self.enabled is None or t in self.enabled:
                                 _append((t, val))

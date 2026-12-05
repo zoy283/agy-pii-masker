@@ -284,6 +284,71 @@ class TestP1Fixes(unittest.TestCase):
         self.assertEqual(mws["C6"].value, "合计")
         self.assertEqual(masker.restore_text(mws["C3"].value), "郑义美")
 
+    def test_wordlist_regex_support(self) -> None:
+        """黑白名单支持 re:/regex:/...//i 正则语法，黑名单优先级高于白名单，非法正则不崩溃。"""
+        from piimask.wordlist import parse_wordlist_entry, validate_wordlist_entry
+
+        self.assertIsNone(validate_wordlist_entry("普通词条"))
+        self.assertIsNone(validate_wordlist_entry("re:HT-\\d{4}"))
+        self.assertIsNone(validate_wordlist_entry("regex:proj_[a-z]+"))
+        self.assertIsNone(validate_wordlist_entry("/secret-\\d+/i"))
+        self.assertIsNotNone(validate_wordlist_entry("re:"))
+        self.assertIsNotNone(validate_wordlist_entry("re:[unclosed"))
+        self.assertIsNotNone(validate_wordlist_entry("//i"))
+        self.assertFalse(parse_wordlist_entry("//")[0])
+        self.assertFalse(parse_wordlist_entry("A+级(测试)")[0])
+
+        # 1) 黑名单正则（re:/regex:/...//i）+ 字面量元字符 + 已脱敏占位符保护 + 还原
+        vault = Vault()
+        m_bl = Masker(
+            vault,
+            use_ner=False,
+            audit_ner=False,
+            whitelist=set(),
+            blacklist={"re:HT-\\d{4}-\\d{2}", "regex:PRJ_[A-Z]+", "/secret-\\d+/i", "A+级(测试)"},
+        )
+        raw = "合同 HT-2025-01、代号 PRJ_ALPHA、口令 Secret-99 与 A+级(测试)，另有 [[CUSTOM_99]]。"
+        res = m_bl.mask_text(raw)
+        self.assertIn("[[CUSTOM_1]]", res.text)
+        self.assertNotIn("HT-2025-01", res.text)
+        self.assertNotIn("PRJ_ALPHA", res.text)
+        self.assertNotIn("Secret-99", res.text)
+        self.assertNotIn("A+级(测试)", res.text)
+        self.assertIn("[[CUSTOM_99]]", res.text)
+        self.assertEqual(m_bl.restore_text(res.text), raw)
+
+        # mask_cell 黑名单正则强制 CUSTOM
+        cell_res = m_bl.mask_cell("HT-2025-88", "PROJCODE")
+        self.assertTrue(cell_res.text.startswith("[[CUSTOM_"))
+
+        # 2) 白名单正则放行 + 黑名单优先级高于白名单
+        m_wl = Masker(
+            Vault(),
+            use_ner=False,
+            audit_ner=False,
+            whitelist={"re:^杭州.*示范区$", "/1380000\\d{4}/"},
+            blacklist={"/13800009999/"},
+        )
+        txt = "地点：杭州测试示范区；测试号13800001234；特例13800009999。"
+        res_wl = m_wl.mask_text(txt)
+        self.assertIn("13800001234", res_wl.text)
+        self.assertNotIn("13800009999", res_wl.text)
+        self.assertIn("[[CUSTOM_", res_wl.text)
+        self.assertEqual(m_wl.mask_cell("杭州测试示范区", "ADDRESS").text, "杭州测试示范区")
+        self.assertTrue(any(val == "13800001234" for _, val in m_wl.whitelisted_hits))
+
+        # 3) 非法正则不导致 Masker 崩溃，正常完成其余脱敏
+        m_bad = Masker(
+            Vault(),
+            use_ner=False,
+            audit_ner=False,
+            whitelist={"re:[unclosed", "re:"},
+            blacklist={"re:[bad", "绝密X"},
+        )
+        res_bad = m_bad.mask_text("绝密X 与 13911112222")
+        self.assertNotIn("绝密X", res_bad.text)
+        self.assertNotIn("13911112222", res_bad.text)
+
 
 if __name__ == "__main__":
     unittest.main()

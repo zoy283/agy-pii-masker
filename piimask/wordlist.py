@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
-from typing import Iterable, Optional, Set
+from typing import Iterable, List, Optional, Pattern, Set, Tuple
 
 from .vault import atomic_replace, file_lock
 
@@ -161,3 +162,68 @@ def add_blacklist_word(word: str, path: Optional[str | Path] = None) -> bool:
 def remove_blacklist_word(word: str, path: Optional[str | Path] = None) -> bool:
     """从黑名单移除词条，返回是否存在并已移除。"""
     return remove_wordlist_word(word, _resolve_typed_path(path, "PII_MASKER_BLACKLIST_PATH", "blacklist.json"), "blacklist")
+
+
+def parse_wordlist_entry(entry: str) -> Tuple[bool, Optional[Pattern[str]], str]:
+    """解析词表条目：支持 `re:<pat>`、`regex:<pat>`、`<pat>` 形式的 `/<pat>/` 与 `/<pat>/i`。
+
+    返回 `(is_regex, compiled_pattern, raw_stripped)`；语法错误或空模式时 `compiled_pattern` 为 `None`。
+    """
+    raw = str(entry or "").strip()
+    if not raw:
+        return False, None, ""
+
+    low = raw.lower()
+    pat: Optional[str] = None
+    flags = 0
+
+    if low.startswith("regex:"):
+        pat = raw[6:]
+    elif low.startswith("re:"):
+        pat = raw[3:]
+    elif len(raw) >= 3 and raw.startswith("/"):
+        if raw.endswith("/i"):
+            pat = raw[1:-2]
+            flags = re.IGNORECASE
+        elif raw.endswith("/"):
+            pat = raw[1:-1]
+
+    if pat is None:
+        return False, None, raw
+
+    if not pat:
+        return True, None, raw
+    try:
+        return True, re.compile(pat, flags), raw
+    except re.error:
+        return True, None, raw
+
+
+def validate_wordlist_entry(entry: str) -> Optional[str]:
+    """校验词表条目，合法返回 None，非法正则返回简短中文错误提示。"""
+    is_regex, compiled, raw = parse_wordlist_entry(entry)
+    if not raw:
+        return "词条不能为空"
+    if is_regex and compiled is None:
+        return f"无效正则表达式：{raw}"
+    return None
+
+
+def split_wordlist_entries(words: Iterable[str]) -> Tuple[Set[str], List[Pattern[str]]]:
+    """将词表条目拆分为 `(字面量集合, 已编译正则列表)`，静默忽略无效正则。"""
+    literals: Set[str] = set()
+    regexes: List[Pattern[str]] = []
+    seen_regex: Set[Tuple[str, int]] = set()
+    for w in words:
+        is_regex, compiled, raw = parse_wordlist_entry(w)
+        if not raw:
+            continue
+        if is_regex:
+            if compiled is not None:
+                key = (compiled.pattern, compiled.flags)
+                if key not in seen_regex:
+                    seen_regex.add(key)
+                    regexes.append(compiled)
+        else:
+            literals.add(raw)
+    return literals, regexes
