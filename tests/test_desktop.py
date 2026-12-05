@@ -487,6 +487,103 @@ class TestDesktopV21(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge.reveal_file(str(outside_file))
 
+    # ------------------------------------------------------------------
+    # 11. pick_files 仅在选定文件后推送开始进度事件，取消不触发
+    # ------------------------------------------------------------------
+    def test_11_pick_files_pushes_progress_only_after_selection(self) -> None:
+        svc = PrivacyService(data_dir=self.base / "data_pick")
+        bridge = DesktopBridge(svc)
+
+        class _FakeWindow:
+            def __init__(self, selection):
+                self._selection = selection
+
+            def create_file_dialog(self, *args, **kwargs):
+                return self._selection
+
+        # 取消选择：不推送 mask-start / restore-start
+        bridge._set_window(_FakeWindow(None))
+        with patch("desktop.main._push_ui_event") as mock_push:
+            res = bridge.pick_files("mask")
+            self.assertTrue(res["cancelled"])
+            mock_push.assert_not_called()
+
+        # 确认选择后：先推送对应 start 事件，再执行 mask_files / restore_files
+        sample = self.base / "pick_sample.txt"
+        sample.write_text("联系人：张三", encoding="utf-8")
+        events_order = []
+
+        def _record_push(win, name, payload):
+            events_order.append(("push", name, payload))
+
+        def _record_mask(paths):
+            events_order.append(("mask", list(paths)))
+            return {"files": [], "errors": [], "maskedFiles": []}
+
+        def _record_restore(paths):
+            events_order.append(("restore", list(paths)))
+            return {"files": [], "skipped": [], "errors": [], "restoredFiles": []}
+
+        bridge._set_window(_FakeWindow([str(sample)]))
+        with (
+            patch("desktop.main._push_ui_event", side_effect=_record_push),
+            patch.object(bridge, "mask_files", side_effect=_record_mask),
+            patch.object(bridge, "restore_files", side_effect=_record_restore),
+        ):
+            r_mask = bridge.pick_files("mask")
+            self.assertFalse(r_mask["cancelled"])
+            r_restore = bridge.pick_files("restore")
+            self.assertFalse(r_restore["cancelled"])
+
+        self.assertEqual(
+            events_order,
+            [
+                ("push", "mask-start", {"count": 1}),
+                ("mask", [str(sample)]),
+                ("push", "restore-start", {"count": 1}),
+                ("restore", [str(sample)]),
+            ],
+        )
+
+    # ------------------------------------------------------------------
+    # 12. 单条列表记录移除仅更新状态文件，不删除磁盘文件
+    # ------------------------------------------------------------------
+    def test_12_remove_single_list_item_preserves_disk_file(self) -> None:
+        svc = PrivacyService(data_dir=self.base / "data_remove")
+        bridge = DesktopBridge(svc)
+
+        f1 = self.base / "one.txt"
+        f2 = self.base / "two.txt"
+        f1.write_text("联系人：张三", encoding="utf-8")
+        f2.write_text("联系人：李四", encoding="utf-8")
+
+        m_res = bridge.mask_files([str(f1), str(f2)])
+        masked_items = m_res["maskedFiles"]
+        self.assertEqual(len(masked_items), 2)
+        target_masked = masked_items[0]["maskedPath"]
+        other_masked = masked_items[1]["maskedPath"]
+
+        r_remove_m = bridge.remove_list_item("masked", target_masked)
+        self.assertEqual(len(r_remove_m["maskedFiles"]), 1)
+        self.assertEqual(r_remove_m["maskedFiles"][0]["maskedPath"], other_masked)
+        self.assertTrue(Path(target_masked).is_file())
+        self.assertEqual(len(bridge.get_state()["maskedFiles"]), 1)
+
+        r_res = bridge.restore_files([target_masked, other_masked])
+        restored_items = r_res["restoredFiles"]
+        self.assertEqual(len(restored_items), 2)
+        target_restored = restored_items[0]["restoredPath"]
+        other_restored = restored_items[1]["restoredPath"]
+
+        r_remove_r = bridge.remove_list_item("restored", target_restored)
+        self.assertEqual(len(r_remove_r["restoredFiles"]), 1)
+        self.assertEqual(r_remove_r["restoredFiles"][0]["restoredPath"], other_restored)
+        self.assertTrue(Path(target_restored).is_file())
+        self.assertEqual(len(bridge.get_state()["restoredFiles"]), 1)
+
+        with self.assertRaises(ValueError):
+            bridge.remove_list_item("invalid", target_masked)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1170,6 +1170,11 @@
           <span id="maskedCount" class="section-count">0</span>
         </div>
         <div class="section-actions">
+          <button id="btnOpenMaskedDir" class="btn-ghost icon-only" type="button" title="打开脱敏目录" aria-label="打开脱敏目录">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+            </svg>
+          </button>
           <button id="btnClearMasked" class="btn-ghost icon-only danger hidden" type="button" title="清空列表" aria-label="清空列表">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="3 6 5 6 21 6"/>
@@ -1177,11 +1182,6 @@
               <path d="M10 11v6"/>
               <path d="M14 11v6"/>
               <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
-            </svg>
-          </button>
-          <button id="btnOpenMaskedDir" class="btn-ghost icon-only" type="button" title="打开脱敏目录" aria-label="打开脱敏目录">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
             </svg>
           </button>
         </div>
@@ -1196,6 +1196,11 @@
           <span id="restoredCount" class="section-count">0</span>
         </div>
         <div class="section-actions">
+          <button id="btnOpenRestoredDir" class="btn-ghost icon-only" type="button" title="打开还原目录" aria-label="打开还原目录">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+            </svg>
+          </button>
           <button id="btnClearRestored" class="btn-ghost icon-only danger hidden" type="button" title="清空列表" aria-label="清空列表">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="3 6 5 6 21 6"/>
@@ -1203,11 +1208,6 @@
               <path d="M10 11v6"/>
               <path d="M14 11v6"/>
               <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
-            </svg>
-          </button>
-          <button id="btnOpenRestoredDir" class="btn-ghost icon-only" type="button" title="打开还原目录" aria-label="打开还原目录">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
             </svg>
           </button>
         </div>
@@ -1321,6 +1321,7 @@
         setWindowOptions(onTop, autoOverwrite) { return this.call('set_window_options', onTop, autoOverwrite); }
         clearMaskedList() { return this.call('clear_masked_list'); }
         clearRestoredList() { return this.call('clear_restored_list'); }
+        removeListItem(kind, path) { return this.call('remove_list_item', kind, path); }
       }
 
       const adapter = new DesktopAdapter();
@@ -1421,6 +1422,13 @@
       ];
       const ICON_CHEVRON_UP = [
         { tag: 'polyline', attrs: { points: '18 15 12 9 6 15' } },
+      ];
+      const ICON_TRASH = [
+        { tag: 'polyline', attrs: { points: '3 6 5 6 21 6' } },
+        { tag: 'path', attrs: { d: 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6' } },
+        { tag: 'path', attrs: { d: 'M10 11v6' } },
+        { tag: 'path', attrs: { d: 'M14 11v6' } },
+        { tag: 'path', attrs: { d: 'M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2' } },
       ];
 
       let toastTimer = null;
@@ -1537,7 +1545,7 @@
         btnListsToggle.classList.toggle('active', isOpen);
       }
 
-      function createFileActions(filePath) {
+      function createFileActions(kind, filePath) {
         const actions = document.createElement('div');
         actions.className = 'item-actions';
 
@@ -1567,6 +1575,30 @@
           }
         });
 
+        const removeBtn = document.createElement('button');
+        removeBtn.className = 'btn-ghost icon-only danger';
+        removeBtn.type = 'button';
+        removeBtn.title = '移除记录';
+        removeBtn.setAttribute('aria-label', '移除记录');
+        removeBtn.appendChild(createSvgIcon(ICON_TRASH, 13));
+        removeBtn.addEventListener('click', async () => {
+          removeBtn.disabled = true;
+          try {
+            const res = await adapter.removeListItem(kind, filePath);
+            if (kind === 'masked' && Array.isArray(res.maskedFiles)) {
+              state.maskedFiles = res.maskedFiles;
+              renderMaskedFiles();
+            } else if (kind === 'restored' && Array.isArray(res.restoredFiles)) {
+              state.restoredFiles = res.restoredFiles;
+              renderRestoredFiles();
+            }
+          } catch (err) {
+            showToast('移除失败：' + formatError(err), 'error');
+          } finally {
+            if (removeBtn.isConnected) removeBtn.disabled = false;
+          }
+        });
+
         const revealBtn = document.createElement('button');
         revealBtn.className = 'btn-ghost icon-only';
         revealBtn.type = 'button';
@@ -1584,7 +1616,7 @@
           }
         });
 
-        actions.append(copyBtn, revealBtn);
+        actions.append(copyBtn, revealBtn, removeBtn);
         return actions;
       }
 
@@ -1677,7 +1709,7 @@
 
           footer.appendChild(meta);
           if (!isPending) {
-            footer.appendChild(createFileActions(f.maskedPath || ''));
+            footer.appendChild(createFileActions('masked', f.maskedPath || ''));
           }
           entry.append(names, footer);
 
@@ -1874,7 +1906,7 @@
             meta.append(missSpan);
           }
 
-          footer.append(meta, createFileActions(item.restoredPath || ''));
+          footer.append(meta, createFileActions('restored', item.restoredPath || ''));
           entry.append(names, footer);
           restoredList.appendChild(entry);
         });
@@ -2146,7 +2178,11 @@
 
       // Events pushed from Python backend (drag-drop, clipboard monitor, downloads watcher)
       window.__desktopPush = function (eventName, payload) {
-        if (eventName === 'mask-result') {
+        if (eventName === 'mask-start') {
+          setProgress('mask', true);
+        } else if (eventName === 'restore-start') {
+          setProgress('restore', true);
+        } else if (eventName === 'mask-result') {
           setProgress('mask', false);
           handleMaskResponse(payload);
         } else if (eventName === 'restore-result') {
@@ -2176,7 +2212,8 @@
       // Drag visual highlights + drop loading + prevent WebView navigation on missed drops
       function wireDropVisual(zone, mode) {
         zone.addEventListener('click', async () => {
-          setProgress(mode, true);
+          if (zone.dataset.busy === '1') return;
+          zone.dataset.busy = '1';
           try {
             const res = await adapter.pickFiles(mode);
             if (mode === 'mask') handleMaskResponse(res);
@@ -2184,6 +2221,7 @@
           } catch (err) {
             showToast('选择文件失败：' + formatError(err), 'error');
           } finally {
+            zone.dataset.busy = '0';
             setProgress(mode, false);
           }
         });

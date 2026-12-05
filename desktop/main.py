@@ -185,7 +185,15 @@ class DesktopBridge:
         if not selected:
             return {"cancelled": True, "files": [], "errors": []}
         paths = [str(p) for p in selected if p]
-        if str(mode).strip().lower() == "restore":
+        if not paths:
+            return {"cancelled": True, "files": [], "errors": []}
+        is_restore = str(mode).strip().lower() == "restore"
+        _push_ui_event(
+            self._window,
+            "restore-start" if is_restore else "mask-start",
+            {"count": len(paths)},
+        )
+        if is_restore:
             res = self.restore_files(paths)
         else:
             res = self.mask_files(paths)
@@ -316,6 +324,13 @@ class DesktopBridge:
 
     def clear_restored_list(self) -> Dict[str, Any]:
         return {"restoredFiles": self._service.clear_restored_files()}
+
+    def remove_list_item(self, kind: str, path: str) -> Dict[str, Any]:
+        norm_kind = str(kind or "").strip().lower()
+        items = self._service.remove_list_item(norm_kind, path)
+        if norm_kind == "masked":
+            return {"maskedFiles": items}
+        return {"restoredFiles": items}
 
 
 def _push_ui_event(window: Any, event_name: str, payload: Any) -> None:

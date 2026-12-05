@@ -616,3 +616,38 @@ class PrivacyService:
                 lambda s: s.__setitem__("restored_files", []), data_dir=self.data_dir
             )
             return []
+
+    def remove_list_item(self, kind: str, path: str) -> List[Dict[str, Any]]:
+        """仅从前端展示列表中移除单条记录，绝不删除磁盘文件。"""
+        norm_kind = str(kind or "").strip().lower()
+        if norm_kind not in ("masked", "restored"):
+            raise ValueError("无效的列表类型")
+        target = str(path or "").strip()
+        target_key = _norm_path_key(target) if target else ""
+        list_key = "masked_files" if norm_kind == "masked" else "restored_files"
+        path_key = "maskedPath" if norm_kind == "masked" else "restoredPath"
+
+        with self._lock:
+            def _mutate(state: Dict[str, Any]) -> None:
+                cur = list(state.get(list_key) or [])
+                kept: List[Dict[str, Any]] = []
+                for it in cur:
+                    if not isinstance(it, dict):
+                        continue
+                    item_path = str(it.get(path_key, "")).strip()
+                    if target and (
+                        item_path == target
+                        or _to_posix(item_path) == _to_posix(target)
+                        or (target_key and _norm_path_key(item_path) == target_key)
+                    ):
+                        if norm_kind == "masked":
+                            job_id = str(it.get("jobId") or "")
+                            if job_id:
+                                self._jobs.pop(job_id, None)
+                        continue
+                    kept.append(it)
+                state[list_key] = kept
+
+            update_desktop_state(_mutate, data_dir=self.data_dir)
+            state = self._prune_missing_files()
+            return list(state.get(list_key, []))
