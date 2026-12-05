@@ -446,9 +446,9 @@
       align-items: center;
       justify-content: space-between;
       padding: 7px 10px;
-      font-size: 11.5px;
+      font-size: 12px;
       font-weight: 600;
-      color: var(--text-secondary);
+      color: var(--text-primary);
       background: var(--bg-subtle);
     }
 
@@ -459,12 +459,17 @@
     }
 
     .section-count {
-      font-size: 10.5px;
+      height: 18px;
+      min-width: 18px;
+      padding: 0 5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
       font-weight: 600;
-      padding: 0 6px;
-      border-radius: 999px;
-      background: var(--bg-surface);
-      border: 1px solid var(--border-primary);
+      border-radius: 5px;
+      background: var(--bg-hover);
+      border: none;
       color: var(--text-secondary);
     }
 
@@ -517,6 +522,38 @@
       height: 24px;
     }
 
+    .section-actions .btn-ghost.icon-only {
+      border-radius: 6px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-primary);
+      color: var(--text-secondary);
+      box-shadow: var(--shadow-sm);
+      transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+    }
+
+    .section-actions .btn-ghost.icon-only:hover {
+      border-color: var(--border-info);
+      color: var(--text-info);
+      background: var(--bg-surface);
+    }
+
+    .section-actions .btn-ghost.danger:hover {
+      border-color: var(--border-danger);
+      color: var(--text-danger);
+      background: var(--bg-danger);
+    }
+
+    .file-footer .btn-ghost.icon-only {
+      opacity: 0.68;
+      transition: opacity 0.14s ease, color 0.15s ease, background 0.15s ease;
+    }
+
+    .file-entry:hover .file-footer .btn-ghost.icon-only,
+    .file-entry:focus-within .file-footer .btn-ghost.icon-only,
+    .file-footer .btn-ghost.copied {
+      opacity: 1;
+    }
+
     .btn-ghost svg {
       transition: transform 0.16s ease;
     }
@@ -540,6 +577,11 @@
     .file-entry {
       padding: 8px 10px;
       border-bottom: 1px solid var(--border-primary);
+      transition: background 0.14s ease;
+    }
+
+    .file-entry:hover {
+      background: var(--bg-subtle);
     }
 
     .file-entry:last-child {
