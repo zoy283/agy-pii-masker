@@ -862,11 +862,6 @@
       to { transform: translateY(0); }
     }
 
-    .lists-hint {
-      font-size: 11px;
-      color: var(--text-tertiary);
-    }
-
     .list-block {
       display: flex;
       flex-direction: column;
@@ -946,12 +941,14 @@
     /* Floating Toast Overlay (Top-docked below topbar, zero layout shift, never obscures reader) */
     .toast {
       position: fixed;
-      left: 10px;
-      right: 10px;
+      left: 50%;
       top: 52px;
+      width: max-content;
+      max-width: calc(100vw - 24px);
+      text-align: center;
       z-index: 60;
       pointer-events: none;
-      padding: 8px 11px;
+      padding: 7px 13px;
       border-radius: 9px;
       font-size: 11.5px;
       font-weight: 500;
@@ -963,7 +960,7 @@
       word-break: break-word;
       opacity: 0;
       visibility: hidden;
-      transform: translateY(-6px);
+      transform: translate(-50%, -6px);
       transition: opacity 0.16s ease, transform 0.16s ease, visibility 0.16s ease;
     }
 
@@ -985,7 +982,7 @@
     .toast.show {
       opacity: 1;
       visibility: visible;
-      transform: translateY(0);
+      transform: translate(-50%, 0);
     }
 
     /* Lower Zone: Adaptive Plaintext Reader Dock */
@@ -1536,11 +1533,8 @@
       function renderTagList(container, countEl, words, isBlacklist) {
         countEl.textContent = String(words.length);
         container.replaceChildren();
+        container.classList.toggle('hidden', words.length === 0);
         if (words.length === 0) {
-          const empty = document.createElement('span');
-          empty.className = 'lists-hint';
-          empty.textContent = '暂无';
-          container.appendChild(empty);
           return;
         }
         words.forEach((word) => {
@@ -2301,7 +2295,6 @@
           const res = await adapter.setWindowOptions(!state.onTop, null);
           state.onTop = Boolean(res.onTop);
           applyOptionsUI();
-          showToast(state.onTop ? '已置顶' : '取消置顶', 'info');
         } catch (err) {
           showToast('切换置顶失败：' + formatError(err), 'error');
         } finally {
@@ -2315,12 +2308,6 @@
           const res = await adapter.setWindowOptions(null, !state.autoOverwrite);
           state.autoOverwrite = Boolean(res.autoOverwrite);
           applyOptionsUI();
-          showToast(
-            state.autoOverwrite
-              ? '已开启自动覆写'
-              : '已关闭自动覆写',
-            'info'
-          );
         } catch (err) {
           showToast('切换自动覆写失败：' + formatError(err), 'error');
         } finally {
