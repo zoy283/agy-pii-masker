@@ -45,13 +45,36 @@
 
 ### 27 类内置隐私类型
 
-| 领域 | 覆盖实体与占位符 |
-| --- | --- |
-| **个人信息** | 姓名 `NAME`、身份证号 `IDCARD`、护照号 `PASSPORT`、手机号 `PHONE`、固话 `TEL`、邮箱 `EMAIL`、微信/QQ `SOCIAL`、车牌号 `PLATE` |
-| **机构与地理** | 单位/企业 `ORG`、地名/行政区划 `PLACE`（内置省市县词库）、详细地址 `ADDRESS` |
-| **财税与政务** | 信用代码 `USCC`、税号 `TAXNO`、税务机关/代码 `TAXORG` / `TAXCODE`、发票代码/号码 `INVOICECODE` / `INVOICENO`、公文文号 `DOCNO`、产权证号 `PROPERTY`、许可证/执照 `LICENSE`、项目代码/名称 `PROJCODE` / `PROJECT` |
-| **金融与凭据** | 银行卡号 `BANKCARD`、开户行 `BANKNAME`、IP 地址 `IP`、密码/API Key/JWT/私钥 `SECRET` |
-| **自定义扩展** | 黑名单强制脱敏 `CUSTOM`（`blacklist.json`）、扩展地名库 `PLACE`（`places.json`，与内置省市县词库合并） |
+<table>
+  <thead>
+    <tr>
+      <th width="25%">领域</th>
+      <th>覆盖实体与占位符</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>个人身份与联系</strong></td>
+      <td>姓名 <code>NAME</code>、身份证号 <code>IDCARD</code>、护照号 <code>PASSPORT</code>、手机号 <code>PHONE</code>、固话 <code>TEL</code>、邮箱 <code>EMAIL</code>、微信/QQ <code>SOCIAL</code>、车牌号 <code>PLATE</code></td>
+    </tr>
+    <tr>
+      <td><strong>机构与地理</strong></td>
+      <td>单位/企业 <code>ORG</code>、地名/行政区划 <code>PLACE</code>（内置省市县词库）、详细地址 <code>ADDRESS</code></td>
+    </tr>
+    <tr>
+      <td><strong>财税与政务</strong></td>
+      <td>信用代码 <code>USCC</code>、税号 <code>TAXNO</code>、税务机关/代码 <code>TAXORG</code> / <code>TAXCODE</code>、发票代码/号码 <code>INVOICECODE</code> / <code>INVOICENO</code>、公文文号 <code>DOCNO</code>、产权证号 <code>PROPERTY</code>、许可证/执照 <code>LICENSE</code>、项目代码/名称 <code>PROJCODE</code> / <code>PROJECT</code></td>
+    </tr>
+    <tr>
+      <td><strong>金融与凭据</strong></td>
+      <td>银行卡号 <code>BANKCARD</code>、开户行 <code>BANKNAME</code>、IP 地址 <code>IP</code>、密码/API Key/JWT/私钥 <code>SECRET</code></td>
+    </tr>
+    <tr>
+      <td><strong>自定义扩展</strong></td>
+      <td>黑名单强制脱敏 <code>CUSTOM</code>（<code>blacklist.json</code>）、扩展地名库 <code>PLACE</code>（<code>places.json</code>，与内置省市县词库合并）</td>
+    </tr>
+  </tbody>
+</table>
 
 ## 配置与环境变量
 
