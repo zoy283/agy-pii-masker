@@ -4,10 +4,12 @@
 
 **面向 Antigravity 与本地桌面的离线隐私脱敏与无感还原工具**
 
-[[https://img.shields.io/badge/Python-3.9%2B%20(Desktop%203.10%2B]-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[[https://img.shields.io/badge/License-GPL--3.0-blue.svg]](LICENSE)
-[[https://img.shields.io/badge/NER-Offline%20INT8%20ONNX-00A67E]](vendor/models/ner/manifest.json)
-[[[https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-555555](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-555555)]]()
+<p align="center">
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.9%2B%20%28Desktop%203.10%2B%29-3776AB?logo=python&logoColor=white" alt="Python"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License"></a>
+  <a href="vendor/models/ner/manifest.json"><img src="https://img.shields.io/badge/NER-Offline%20INT8%20ONNX-00A67E" alt="NER"></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-555555" alt="Platform">
+</p>
 
 `拖入原件` ➔ `本地脱敏 + 文件名混淆` ➔ `云端 AI 处理` ➔ `本地无感还原`
 
